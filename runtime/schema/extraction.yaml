@@ -1,0 +1,556 @@
+# Extraction Schema — 研究元数据事后抽取系统
+# Version: 1.0.0
+# Used by: tools/extract_ops.py, scripts/aggregate_patterns.py
+# Validates: ~/.research-assistant/user/knowledge_base/**/*.yaml
+# 下游工具:
+#   tools/extract_ops.py        — 确定性抽取、阈值检查、gc、alias 管理
+#   scripts/aggregate_patterns.py — 模式层聚合
+
+# ============================================================================
+# 公共枚举定义
+# ============================================================================
+
+enums:
+  discipline:
+    - cs_ai
+    - natural_science
+    - engineering
+    - medicine
+    - economics_management
+    - social_science
+    - other
+
+  dimension_general:
+    - research_design
+    - methodology
+    - evidence_data
+    - argumentation
+    - writing
+    - novelty
+    - literature
+    - other
+
+  severity:
+    - critical
+    - major
+    - minor
+    - suggestion
+
+  extraction_status:
+    - partial
+    - complete
+
+  confidence:
+    - high
+    - medium
+    - low
+
+# ============================================================================
+# Entity: review_opinion_atom
+# ============================================================================
+
+review_opinion_atom:
+  description: "审稿意见原子——从审稿文本中拆分出的单条结构化意见"
+  file_name: "{comment_id}.yaml"
+  location: "knowledge_base/review_opinions/atoms/"
+  format: yaml_record
+
+  fields:
+    comment_id:
+      type: string
+      required: true
+      pattern: "^(ic_r[0-9]+_c[0-9]+|ec_sub[0-9]+_rv[0-9]+_c[0-9]+)$"
+      description: "意见 ID，ic_ 前缀为内部审稿，ec_ 前缀为外部审稿"
+    source_type:
+      type: string
+      required: true
+      enum: [external, internal]
+      description: "来源类型"
+    source:
+      type: string
+      required: true
+      description: "来源标识（审稿人/会议名称）"
+    paper_project:
+      type: string
+      required: true
+      description: "关联的 paper_skills 项目 ID"
+    discipline:
+      type: string
+      required: true
+      enum: [cs_ai, natural_science, engineering, medicine, economics_management, social_science, other]
+      description: "学科分类"
+    round:
+      type: integer
+      required: true
+      description: "投稿轮次（external）或内部审稿循环轮次（internal）"
+    reviewer_id:
+      type: string
+      required: false
+      description: "审稿人编号，external 必填，internal 可空"
+    dimension_general:
+      type: string
+      required: true
+      enum: [research_design, methodology, evidence_data, argumentation, writing, novelty, literature, other]
+      description: "通用层维度"
+    dimension_specific:
+      type: string
+      required: false
+      description: "学科扩展维度标签（可选）"
+    severity:
+      type: string
+      required: true
+      enum: [critical, major, minor, suggestion]
+      description: "严重级别"
+    is_implicit:
+      type: boolean
+      required: true
+      default: false
+      description: "是否为隐含意见（拆分时显式化）"
+    content:
+      type: string
+      required: true
+      description: "意见摘要（结构化抽取后）"
+    raw_source:
+      type: string
+      required: false
+      description: "原文片段，≤500 字符，超出截断并以 [...] 标记"
+    target_section:
+      type: string
+      required: false
+      description: "指向论文位置（如'第4章实验部分'）"
+    status:
+      type: string
+      required: true
+      default: pending
+      enum: [pending, addressed, rejected, deferred]
+      description: "应对状态"
+    response:
+      type: string
+      required_when:
+        status: [addressed, rejected]
+      description: "回应内容"
+    revision_version:
+      type: string
+      required_when:
+        status: [addressed]
+      description: "在哪个版本解决"
+    effective:
+      type: string
+      required: true
+      default: unknown
+      enum: [accepted, rejected, unknown]
+      description: "后续轮次反馈结果，默认 unknown"
+    extraction_confidence:
+      type: string
+      required: true
+      enum: [high, medium, low]
+      description: "LLM 自评置信度"
+    user_verified:
+      type: boolean
+      required: true
+      default: false
+      description: "用户是否已确认拆分准确"
+    extracted_at:
+      type: string
+      required: true
+      pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+      description: "抽取时间，YYYY-MM-DD"
+    aggregated_into:
+      type: list_str
+      required: true
+      default: []
+      description: "已参与的 pattern ID 列表，空列表=未聚合"
+
+  lifecycle:
+    initial: pending
+    transitions:
+      pending: [addressed, rejected, deferred]
+      addressed: [pending]
+      rejected: [pending, deferred]
+      deferred: [pending, addressed]
+
+# ============================================================================
+# Entity: review_opinion_pattern
+# ============================================================================
+
+review_opinion_pattern:
+  description: "审稿意见模式——从多条原子意见中归纳出的系统性弱点/优势"
+  file_name: "{pattern_id}.yaml"
+  location: "knowledge_base/review_opinions/patterns/"
+  format: yaml_record
+
+  fields:
+    pattern_id:
+      type: string
+      required: true
+      pattern: "^pat_[0-9]{3,}$"
+      description: "模式 ID"
+    pattern_type:
+      type: string
+      required: true
+      enum: [weakness, strength, venue_preference]
+      description: "模式类型"
+    description:
+      type: string
+      required: true
+      description: "模式描述"
+    frequency:
+      type: integer
+      required: true
+      description: "出现次数（= source_comments 长度）"
+    disciplines:
+      type: list_str
+      required: true
+      description: "涉及学科列表"
+    dimensions:
+      type: list_str
+      required: true
+      description: "涉及通用维度列表"
+    venues:
+      type: list_str
+      required: false
+      description: "涉及会议/期刊列表"
+    effective_strategies:
+      type: list_str
+      required: false
+      description: "有效应对策略列表"
+    prevention_checklist:
+      type: list_str
+      required: false
+      description: "预防清单（下一篇论文写之前检查）"
+    source_comments:
+      type: list_str
+      required: true
+      description: "来源 atom comment_id 列表"
+    created_at:
+      type: string
+      required: true
+      pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+      description: "首次聚合时间"
+    last_aggregated_at:
+      type: string
+      required: true
+      pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+      description: "最近一次聚合时间"
+    aggregation_count:
+      type: integer
+      required: true
+      default: 1
+      description: "聚合次数（每次增量扩展或全量重建时递增）"
+
+# ============================================================================
+# Entity: idea_extension
+# ============================================================================
+
+idea_extension:
+  description: "Idea 扩展字段——存于 knowledge_base/ideas/，通过 idea_id 关联 wiki/idea_*.md"
+  file_name: "{idea_id}.yaml"
+  location: "knowledge_base/ideas/"
+  format: yaml_record
+
+  fields:
+    idea_id:
+      type: string
+      required: true
+      pattern: "^idea_[0-9]{3,}$"
+      description: "关联键，对应 wiki/idea_{id}.md"
+    discipline:
+      type: string
+      required: true
+      enum: [cs_ai, natural_science, engineering, medicine, economics_management, social_science, other]
+      description: "学科分类（单值）"
+    linked_experiments:
+      type: list_str
+      required: false
+      default: []
+      description: "关联实验，复合键格式 {project_id}/{experiment_id}"
+    linked_methods:
+      type: list_str
+      required: false
+      default: []
+      description: "使用的方法 method_id 列表（全局唯一，无需前缀）"
+    linked_papers_output:
+      type: list_str
+      required: false
+      default: []
+      description: "产出论文（idea → paper 闭环），当前仅支持手动填写"
+    validation_history:
+      type: list
+      required: false
+      default: []
+      item_schema: validation_record
+      description: "验证历程（复利核心）"
+    lessons_learned:
+      type: string
+      required: false
+      description: "跨项目复利的经验教训"
+    last_seen_status:
+      type: string
+      required: false
+      description: "上次抽取时记录的 wiki idea.status，用于状态变化检测"
+    extraction_status:
+      type: string
+      required: true
+      default: complete
+      enum: [partial, complete]
+      description: "抽取状态"
+    extracted_at:
+      type: string
+      required: true
+      pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+      description: "抽取时间"
+    origin_project:
+      type: string
+      required: true
+      description: "首次创建时的项目"
+    used_in_projects:
+      type: list_str
+      required: true
+      description: "实际被使用的所有项目（idea 是用户级资产，可被多项目复用）"
+
+validation_record:
+  description: "Idea 验证历程的单条记录"
+  fields:
+    date:
+      type: string
+      required: true
+      pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+      description: "事件日期"
+    action:
+      type: string
+      required: true
+      description: "操作描述"
+    result:
+      type: string
+      required: true
+      description: "结果描述"
+
+# ============================================================================
+# Entity: experiment_extension
+# ============================================================================
+
+experiment_extension:
+  description: "Experiment 扩展字段——experiment_id 项目内唯一，文件名加 {project_id}__ 前缀"
+  file_name: "{project_id}__{experiment_id}.yaml"
+  location: "knowledge_base/experiments/"
+  format: yaml_record
+
+  fields:
+    experiment_id:
+      type: string
+      required: true
+      pattern: "^experiment_[0-9]{3,}$"
+      description: "项目内唯一的实验 ID"
+    project_id:
+      type: string
+      required: true
+      description: "项目 ID（与 experiment_id 共同确定身份）"
+    composite_key:
+      type: string
+      required: true
+      pattern: "^[a-z0-9_]+/experiment_[0-9]{3,}$"
+      description: "复合主键 {project_id}/{experiment_id}"
+    discipline:
+      type: string
+      required: true
+      enum: [cs_ai, natural_science, engineering, medicine, economics_management, social_science, other]
+      description: "学科分类"
+    linked_idea:
+      type: string
+      required: false
+      description: "关联 idea ID（上游，反向链接；可选，置信度低时为空）"
+    linked_idea_confidence:
+      type: string
+      required: false
+      enum: [high, medium, low]
+      description: "linked_idea 置信度。约束：当 linked_idea 非空时建议填写（loader 不支持 __nonempty__ 哨值，由工具层手动检查）"
+    setup:
+      type: object
+      required: false
+      sub_fields:
+        - name: model
+          type: string
+          description: "模型/算法名称"
+        - name: dataset
+          type: string
+          description: "数据集"
+        - name: hardware
+          type: object
+          sub_fields:
+            - name: gpu_type
+              type: string
+            - name: gpu_count
+              type: integer
+            - name: vram_gb
+              type: integer
+            - name: raw
+              type: string
+              description: "原文（供人类阅读）"
+        - name: framework
+          type: string
+          description: "框架及版本"
+      description: "实验环境结构化信息"
+    metrics:
+      type: list
+      required: false
+      default: []
+      item_schema: metric_record
+      description: "评估指标列表"
+    baseline_method:
+      type: string
+      required: false
+      description: "对比基线方法"
+    reproducibility:
+      type: object
+      required: false
+      sub_fields:
+        - name: code_available
+          type: boolean
+        - name: data_available
+          type: boolean
+        - name: random_seed
+          type: integer
+      description: "可复现性信息"
+    lessons_learned:
+      type: string
+      required: false
+      description: "跨项目复利的经验教训"
+    extraction_status:
+      type: string
+      required: true
+      default: complete
+      enum: [partial, complete]
+      description: "抽取状态"
+    extracted_at:
+      type: string
+      required: true
+      pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+      description: "抽取时间"
+    origin_project:
+      type: string
+      required: true
+      description: "首次抽取时所在项目"
+    source_projects:
+      type: list_str
+      required: true
+      description: "实际涉及的所有项目"
+
+metric_record:
+  description: "实验评估指标的单条记录"
+  # 设计 tradeoff：value 用 string 类型兼容 0.892 / 92.3% / N/A 等不同写法。
+  # 已知代价：跨实验数值比较需用户/工具自行 parse。如需结构化数值查询，使用 value_numeric 字段。
+  fields:
+    name:
+      type: string
+      required: true
+      description: "指标名（如 AUC、NDCG@10）"
+    value:
+      type: string
+      required: true
+      description: "实测值（字符串以兼容 0.892、92.3% 等不同写法；数值查询请用 value_numeric）"
+    value_numeric:
+      type: string
+      required: false
+      description: "实测值的数值版（可选，若 value 是纯数值则可填同值；如 '0.892'。供跨实验比较用）"
+    baseline:
+      type: string
+      required: false
+      description: "基线值"
+    improvement:
+      type: string
+      required: false
+      description: "提升幅度"
+
+# ============================================================================
+# Entity: method_extension
+# ============================================================================
+
+method_extension:
+  description: "Method 扩展字段——存于 knowledge_base/methods/，通过 method_id 关联 wiki/method_*.md"
+  file_name: "{method_id}.yaml"
+  location: "knowledge_base/methods/"
+  format: yaml_record
+
+  fields:
+    method_id:
+      type: string
+      required: true
+      pattern: "^method_[a-z0-9_]+$"
+      description: "关联键，对应 wiki/method_{slug}.md，强制 snake_case 英文"
+    canonical_name:
+      type: string
+      required: true
+      description: "去重主键（英文规范名），全局唯一"
+    discipline:
+      type: string
+      required: true
+      enum: [cs_ai, natural_science, engineering, medicine, economics_management, social_science, other]
+      description: "主要学科"
+    applicable_disciplines:
+      type: list_str
+      required: false
+      default: []
+      description: "跨学科适用性（多值，仅 method 实体可用）"
+    aliases:
+      type: list_str
+      required: true
+      description: "别名列表（命名歧义解决，去重核心）"
+    description:
+      type: string
+      required: false
+      description: "一句话描述"
+    applicability:
+      type: object
+      required: false
+      sub_fields:
+        - name: suitable_for
+          type: list_str
+        - name: not_suitable_for
+          type: list_str
+        - name: prerequisites
+          type: list_str
+      description: "适用场景（复利核心）"
+    usage_history:
+      type: list
+      required: false
+      default: []
+      item_schema: usage_record
+      description: "使用历史（跨论文追踪）"
+    known_limitations:
+      type: list_str
+      required: false
+      default: []
+      description: "已知局限（防止重复踩坑）"
+    evolution_notes:
+      type: string
+      required: false
+      description: "方法演化备注"
+    extraction_status:
+      type: string
+      required: true
+      default: complete
+      enum: [partial, complete]
+    extracted_at:
+      type: string
+      required: true
+      pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    source_projects:
+      type: list_str
+      required: true
+
+usage_record:
+  description: "Method 使用历史的单条记录"
+  fields:
+    paper:
+      type: string
+      required: true
+      description: "论文 paper_id"
+    role:
+      type: string
+      required: true
+      enum: [core_method, supporting, baseline, compared]
+      description: "方法在该论文中的角色"
+    effectiveness:
+      type: string
+      required: false
+      description: "使用效果描述"

@@ -1,0 +1,129 @@
+# extract_knowledge.prose
+# 研究元数据抽取流程编排
+# Used by: spark-science-extractor
+
+input entity_type: "请输入要抽取的实体类型：review / experiment / idea / method / all / aggregate"
+input project_id: "请输入项目 ID（entity_type=aggregate 时可空）"
+
+## 阶段 0：前置检查
+
+session "读取项目进度，确认抽取前置条件"
+  role: spark-science-extractor
+  prompt: |
+    检查项目 {{ project_id }} 是否存在以及当前进度状态。
+
+    步骤：
+    1. 如果 entity_type 为 aggregate，跳过项目检查，直接进入阶段 5
+    2. 否则验证项目存在：
+       exec("python scripts/progress.py read --project={{ project_id }}")
+       如果命令失败或返回 exists=false → 立即停止流程，提示用户："项目 {{ project_id }} 不存在，请检查 project_id 是否正确"
+    3. 推断学科（若用户未声明）：
+       exec("python tools/extract_ops.py infer-discipline --project={{ project_id }}")
+       分支处理：
+       - EXTRACT_OPS_RESULT: OK 且包含 next_step=llm_infer → 调用 cloud_sdk.py 推断后回写
+       - EXTRACT_OPS_RESULT: OK 但无 next_step → 已是用户声明值，直接使用
+       - EXTRACT_OPS_RESULT: INVALID → 停止流程并提示用户："学科推断输入数据不足（如缺少 paper_v1.md），请先完成论文初稿"
+       - EXTRACT_OPS_RESULT: ERROR → 停止流程并报告异常
+
+let project_context = session "读取项目进度，确认抽取前置条件"
+
+## 阶段 1：按 entity_type 分流抽取
+
+if **entity_type 是 review 或 all**:
+  session "抽取审稿意见（拆分 + 用户确认 + 原子化）"
+    role: spark-science-extractor
+    context: project_context
+    prompt: |
+      抽取 {{ project_id }} 的审稿意见到 knowledge_base/review_opinions/atoms/。
+
+      步骤：
+      1. 调用 extract_ops.py 完成 Step 2 确定性抽取（生成 atom 骨架）：
+         exec("python tools/extract_ops.py extract-review --project={{ project_id }} --phase=skeleton")
+      2. LLM 阶段：拆分自由文本为原子意见，按 extraction.yaml schema 填充字段
+      3. 展示拆分预览，让用户快速过一遍：
+         R1-C1 [methodology/major]: ...
+         R1-C2 [writing/minor]: ...
+      4. 用户确认或调整后，调用 renumber + 写入：
+         exec("python tools/extract_ops.py renumber-comments --project={{ project_id }}")
+         exec("python tools/extract_ops.py extract-review --project={{ project_id }} --phase=finalize")
+      5. 登记产物：
+         exec("python scripts/progress.py log_artifact --project={{ project_id }} --type=review_atoms --path=knowledge_base/review_opinions/atoms/ --label='审稿意见原子' --stage=knowledge_extraction")
+
+if **entity_type 是 experiment 或 all**:
+  session "抽取实验扩展字段"
+    role: spark-science-extractor
+    context: project_context
+    prompt: |
+      抽取 {{ project_id }} 的实验扩展数据到 knowledge_base/experiments/。
+
+      步骤：
+      1. Step 2 解析 frontmatter 生成骨架：
+         exec("python tools/extract_ops.py extract-experiment --project={{ project_id }} --phase=skeleton")
+      2. LLM 阶段：从 body 提取 setup/metrics/baseline_method
+      3. Step 3 写入并标 status=complete：
+         exec("python tools/extract_ops.py extract-experiment --project={{ project_id }} --phase=finalize")
+
+if **entity_type 是 idea 或 all**:
+  session "抽取 idea 扩展字段并检测 status 变化"
+    role: spark-science-extractor
+    context: project_context
+    prompt: |
+      抽取 {{ project_id }} 的 idea 扩展字段。重点：检测 last_seen_status 与当前 wiki status 差异，
+      若不同则追加 validation_history。
+
+      步骤：
+      1. exec("python tools/extract_ops.py extract-idea --project={{ project_id }} --phase=skeleton")
+      2. LLM 阶段：识别 paper "开放问题"章节中的隐含 idea（增量）
+      3. exec("python tools/extract_ops.py extract-idea --project={{ project_id }} --phase=finalize")
+
+if **entity_type 是 method 或 all**:
+  session "抽取方法扩展字段并更新 alias_index"
+    role: spark-science-extractor
+    context: project_context
+    prompt: |
+      抽取 {{ project_id }} 的方法。重点：alias_index 查重 + LLM 语义比对去重 + parent/child 推断。
+
+      步骤：
+      1. exec("python tools/extract_ops.py extract-method --project={{ project_id }} --phase=skeleton")
+      2. LLM 阶段：跨论文方法识别和语义比对
+      3. 用户确认歧义合并案例
+      4. exec("python tools/extract_ops.py extract-method --project={{ project_id }} --phase=finalize")
+
+## 阶段 2：阈值检查（每次抽取后被动触发）
+
+if **entity_type 不是 aggregate**:
+  session "聚合阈值检查"
+    role: spark-science-extractor
+    prompt: |
+      抽取完成后顺带检查模式聚合阈值。
+
+      exec("python tools/extract_ops.py check-aggregation --project={{ project_id }}")
+
+      若达到阈值（同维度≥3 + 跨论文≥2 + 跨审稿人≥2 + user_verified=true），
+      提示用户："发现 [methodology] 维度已积累 4 条相似意见，是否归纳为模式？[Y/n]"
+
+## 阶段 3：模式聚合（仅 entity_type=aggregate 时执行）
+
+if **entity_type 是 aggregate**:
+  session "跨项目模式聚合"
+    role: spark-science-extractor
+    prompt: |
+      跨所有项目归纳 review opinion 模式。
+
+      exec("python scripts/aggregate_patterns.py --mode=incremental")
+
+      若用户加了 --full-rebuild：
+      exec("python scripts/aggregate_patterns.py --mode=full-rebuild")
+
+## 阶段 4：收尾登记
+
+session "登记抽取完成状态"
+  role: spark-science-extractor
+  prompt: |
+    抽取流程结束，更新项目进度。
+
+    if entity_type ≠ aggregate:
+      exec("python scripts/progress.py write --project={{ project_id }} --stage=knowledge_extraction --status=done")
+
+    输出抽取摘要给用户。
+

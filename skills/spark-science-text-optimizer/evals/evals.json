@@ -1,0 +1,23 @@
+{
+  "skill_name": "spark-science-text-optimizer",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "我项目里有一篇论文草稿 paper_v1.md，帮我查一下 AIGC 率。不要自己判断这篇像不像 AI 写的，只能调用 cloud_sdk.py，成功后把报告结论、html 报告和 pdf 报告整理给我。",
+      "expected_output": "应调用 detect_aigc；只基于 SDK 返回写报告；不做主观 AIGC 判断；字段缺失时终止。",
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "把这篇论文整篇降 AIGC，但不要直接改原文，也不要自己重写内容。请调用 cloud_sdk.py，返回候选文件、差异记录和保存路径，等我确认后再说。",
+      "expected_output": "应调用 reduce_file_aigc；只输出候选文件与差异统计；不覆盖源文件；不由模型自行改写。",
+      "files": []
+    },
+    {
+      "id": 3,
+      "prompt": "这两段文字重复度太高，帮我去重。必须用 cloud_sdk.py 的 reduce_repetition，结果只写候选文本，不要自己凭感觉改写，也不要直接替换原文。",
+      "expected_output": "应调用 reduce_repetition；只基于 SDK 返回生成候选；保留原文与候选对照；不做主观判断。",
+      "files": []
+    }
+  ]
+}

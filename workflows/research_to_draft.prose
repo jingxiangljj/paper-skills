@@ -1,0 +1,1086 @@
+﻿# research_to_draft - spark-science-researcher 综合工作流
+
+input project_id: "请输入项目ID（可选；如 proj_001）"
+input user_request: "请输入研究或写作需求"
+input research_topic: "请输入研究主题（可选，留空则从需求或 Wiki 中识别）"
+input document_type: "请输入文档类型（可选：论文/综述/开题报告/专利/技术报告）"
+input target_word_count: "请输入目标字数（可选；论文未明确时默认 10000 字）"
+
+## 全局硬规则
+
+- **运行环境约束（最高优先级）**：本工作流只能在 OpenClaw **主 session**（非 subagent）中执行。在开始阶段 0 之前，必须自我检查：如果判断当前是在 subagent 环境中运行（被 `sessions_spawn` 发起、不能再 spawn 下级 subagent），必须立即停止并输出：
+  > ❌ RUNTIME_DEPTH_ERROR：本工作流需要主 session 环境。当前为 subagent，无法执行章节级 sub-agent 编排（chapter-search / chapter-writer / chapter-verifier）。请在主 session 直接发起论文请求。
+  禁止降级为内联写作，禁止继续执行后续步骤。
+- 本工作流运行时必须确定 `project_root = ~/.research-assistant/projects/{{ project_id }}`。
+- 用户级知识库根为 `~/.research-assistant/user/wiki/`，由 `spark-science-knowledge-builder` 维护；用户上传文档实体文件放在用户级目录，不复制进项目目录。
+- 项目级目录只保存本项目写作产物、搜索到的网页 URL、用户上传文档引用链接、证据表、草稿、审稿意见和进度。
+- 所有项目级 `write` 写入路径必须以 `project_root` 开头。不得把任何预研报告、证据表、大纲、正文、参考文献、临时章节或中文命名副本写入 OpenClaw workspace 根目录。
+- 进度登记必须串行执行：不得在同一批 tool call、同一轮并行工具调用或同一个 assistant 工具调用批次中同时发起 `progress.py write` 和 `progress.py log_artifact`。必须先执行 `progress.py write` 并确认成功，再执行 `progress.py log_artifact`；如果 `log_artifact` 返回 `Project not initialized`，先重跑对应 `progress.py write`，再重试 `log_artifact` 一次。
+- 推荐选题、论题预研、生成大纲、撰写正文四个阶段默认主动搜索外部资料；除非用户明确禁止联网或检索，不得主要依赖模型自身知识。
+- 每个搜索阶段必须执行多轮资料补全协议：先列 `information_gaps`，再规划 `search_tasks`，逐轮搜索，更新证据表或资料摘要。
+- 论题预研和正文写作必须使用 OpenClaw 真实后台 sub-agent：优先调用 `sessions_spawn`，slash command 环境使用 `/subagents spawn`。`runtime="subagent"` 时不得传入 `streamTo`，因为 `streamTo` 只支持 `runtime="acp"`；若出现该参数错误，必须去掉 `streamTo` 立即重试一次。若仍无法产生 `runtime=subagent` background task，必须停止并报告“OpenClaw sub-agent runtime 未成功启动”，不得降级为单 agent 顺序执行。
+- 预研阶段的 `search_count` 统计所有 sub-agent 的外部检索动作。只有关键缺口仍存在且 `search_count > 50` 时，才允许输出“资料不足”或“需调整方向”；50 次以内未闭合关键论证链时必须继续补查。
+- 搜索结果必须标注来源状态：`已核验原文`、`搜索摘要线索`、`待核验`。
+- 正文和预研报告中的关键事实、数据、政策、案例、文献观点必须用 `<sup>[n]</sup>` 角标，并在 `sources/reference_registry.yaml` 中登记。
+- 凡是向项目目录写入文档类产物，都必须在同一轮对话中输出完整路径或 `MEDIA:{完整路径}` 链接。不得只说“已写入项目目录”。
+- 阶段性文档产物写入后必须立即短回复收尾，避免长上下文下模型空闲超时。短回复最多 8 行，只包含：已生成文件清单、1-3 条核心结论、下一步等待用户选择或确认。不得在短回复中粘贴完整长文档、完整模板、完整参考文献列表或继续生成下一阶段内容。
+- 用户要求“详细选题推荐、重新推荐选题、细化研究方向、多给几个题目、比较这些选题、哪个题目更适合、给出正式论文题目候选”时，仍按选题推荐模板流程执行。
+- 论文、综述、开题报告、专利、技术报告等正式学术写作默认先生成 `outline.json` 并等待用户确认；禁止一次性直接写入 `drafts/full_draft.md`、`drafts/paper_v1.md` 或其他全文草稿。必须先逐章写入 `drafts/chapters/chapter_*.md`，逐章完成资料补全、证据绑定、sub-agent verifier 和进度登记后，再合并为 `drafts/full_draft.md`。
+- 用户确认 `outline.json` 后，即视为授权完成整篇正文的章节搜索、章节写作、章节校验、引用审计、全文合并和格式登记。除非用户明确要求暂停或改变任务，不得在写完 1-2 章或任意中间章节后询问“是否继续”。
+- 合并全文后必须检查目标字数、章节完整性、引用完整性和参考文献格式。低于目标字数 95% 时必须自动扩写薄弱章节并重新合并；未达到 95% 前不得把写作阶段标记为 `done`，不得回复用户“完成”，不得输出最终正文链接。
+- 对目标字数大于 5000 字的论文、综述、开题报告、专利、技术报告，或研究生/期刊论文任务，必须采用“主控 spark-science-researcher + 真实章节 sub-agent”编排：主控拆解章节任务，`chapter-search` sub-agent 补资料，`chapter-writer` sub-agent 写章节，`chapter-verifier` sub-agent 验收，主控合并并触发 spark-science-reviewer。
+- **大纲冻结硬规则**：`outline.json` 用户确认后必须立即调用 `python scripts/progress.py freeze-outline` 固化；此后每个阶段（章节拆解、章节写作、合稿）开始前必须调用 `verify-outline-frozen` 校验 SHA-256 未被篡改，非 `OUTLINE_FROZEN_OK` 必须停下询问用户（解冻或回滚），不得自动 hot-patch 大纲。
+- **phase 分批硬规则**：章节必须按 `outline.json` 的 `phase` 字段分两批 + phase=1 内部分四步执行：
+  - **phase 1a**：所有 `tool_assisted` 章节并行 chapter-search，各自产出 `chapter_{n}_references.yaml`。
+    等待所有 chapter-search 完成后，对每章执行**超时降级检测**（见全局硬规则「chapter-search 超时降级协议」）。
+  - **phase 1b**：所有章节通过超时降级检测后，立即调用 `merge_references.py`；脚本输出必须包含 `MERGE_RESULT: OK` 才能进入 1c；
+    任何其他结果（`MERGE_RESULT: BLOCKED` 或脚本未输出 `MERGE_RESULT:` 行）均视为硬阻断，禁止进入 phase 1c。
+  - **phase 1c**：registry 就绪后，并行 spawn 所有 phase=1 章节的 chapter-writer，所有 writer 共享同一 registry，避免实测中"两套独立编号"bug。
+  - **phase 1d**：所有 phase=1 chapter-verifier 并行执行。
+  - **phase=2**：必须等 phase=1 verifier 全部通过后才能启动（典型 `no_search_summary` 总结章）。phase=2 章节严禁引入 phase=1 中未出现的新 `<sup>[n]</sup>`。
+- **引用格式硬规则**：正文引用统一使用 `<sup>[n]</sup>`，旧 `[[paper_id]]` 格式已废弃；合稿前与 `drafts/full_draft.md` 中的 `n` 必须直接使用 `sources/reference_registry.yaml` 中的**全局 id**（由 phase 1b `merge_references.py` 生成，从 1 开始连续编号）。chapter-writer 启动前 registry 已就绪，writer 读取 registry 全局 id 写作；`finalize_references.py` 在最终阶段生成 display_seq 映射、统一 `## 参考文献` 段和 `drafts/full_draft_final.md`。
+- **citation_check 硬规则**：章节阶段校验必须开启 `--check-research-mode --check-placeholders --check-duplicate-sections --warn-frequency=10 --outline=...`；`drafts/full_draft.md` 生成后再用 `--mode=standard --scan-merged` 校验合并稿。任一硬错误（含 `E_NEW_CITATION_IN_NO_SEARCH` / `E_PLACEHOLDER_FOUND` / `E_DUPLICATE_REFERENCE_SECTION` / `E_SUPPLEMENTAL_CITATION_FOUND`）未消除前不得登记正文产物。
+- **subagent manifest 硬规则**：每次 `sessions_spawn` 返回 accepted（或等价确认）后，必须在同一轮调用中立即执行 `progress.py log-manifest`，记录 runId、childSessionKey、output_path 和 delivery_status=pending。不得等到 delivery 回调后再补写。`finalize_draft.py` 在合并时会强制检查每章的 search/writer/verifier manifest 是否存在（通过 `check_manifest_gate()`）；manifest 缺失时 `finalize_draft.py` 以 exit code 4 退出，禁止继续合并。如需绕过（如旧项目兼容），必须显式传入 `--skip-manifest-gate`。
+- **chapter-search 超时降级协议**（适用于 phase 1a 结束后，与 phase 分批硬规则同级）：对每个 `tool_assisted` 章节的 chapter-search sub-agent，按以下条件判断状态，**必须全部通过才能进入 phase 1b**：
+  - 条件 A：`chapter_{n}_search.md` 存在且非空 → search 过程已记录
+  - 条件 B：`chapter_{n}_references.yaml` 存在且非空 → references 已产出
+  - **A=true, B=true** → 正常完成，纳入 phase 1b
+  - **A=true, B=false**（超时降级场景，references.yaml 未产出）：
+    1. 记录 progress：`substage=chapter_n_search_timeout_degraded, status=blocked`
+    2. 设置该章阻断标志 `chapter_{n}_references_missing=true`
+    3. **禁止进入 phase 1b**
+    4. 必须重新 spawn `chapter-{n}-search-retry` sub-agent，任务说明附上已有 `chapter_{n}_search.md` 的路径，只需补产出 `chapter_{n}_references.yaml`，无需重复搜索
+    5. retry sub-agent 完成后重新检测条件 B；通过后清除阻断标志，全部章节通过才进入 phase 1b
+  - **A=false, B=false** → 视为未完成，重新 spawn 完整 chapter-search（含 search.md 和 references.yaml）
+  - **禁止在任何章节存在 `references_missing=true` 标志时进入 phase 1b**，无论其他章节是否已就绪
+- **图块硬规则（P1）**：正文图片必须使用 Markdown `![alt](url)` 语法，禁止 `<img>` 标签。`url` 必须满足以下两种之一：
+  1. 外部 URL：域名在 `runtime/config/cdn_allowlist.yaml::allowed_domains` 白名单内；当前为 `files-storage.ioss.xfinfr.com`（draw_chart 云端 CDN）。
+  2. 本地相对路径：以 `artifacts/charts/` 开头（由 `download_charts.py` 落盘到 `{project_root}/artifacts/charts/`，与 manifest.json 完全对齐）。老格式 `charts/` 仅在 validate/clean 工具层向后兼容，新写入必须使用 `artifacts/charts/`。
+  禁止占位符 URL（如 `placeholder`、`example.com`、`TODO`）和虚构 URL（未经 draw_chart 实际返回的 URL）。
+  每个 `![](url)` 必须紧跟 `**图 章号-序号 标题**` 行，章号必须与所在章一致，同章内序号必须从 1 开始连续递增。
+  chapter-writer 调用云端 `draw_chart`（chart_type 三选一：AntV / PlantUML / Infographic）成功后必须立即调用 `python scripts/download_charts.py` 落盘到 `artifacts/charts/`，不依赖云端 CDN 永久可用。
+  合稿后必须依次调用 `clean_paper_images.py`（清理假图 + 重编号，调用时必须传 `--project-root`）和 `validate_figures.py`（格式校验，调用时必须传 `--project-root`），FAIL 未消除前不得登记正文产物。
+
+## 阶段 0：确认项目上下文
+
+session "判断新建项目或复用已有项目"
+  role: spark-science-researcher
+  prompt: |
+    根据用户需求和输入参数判断本次任务是在已有项目中继续，还是需要新建项目。
+
+    已知参数：
+    - project_id: {{ project_id }}
+    - user_request: {{ user_request }}
+    - research_topic: {{ research_topic }}
+    - document_type: {{ document_type }}
+    - target_word_count: {{ target_word_count }}
+
+    执行要求：
+    0. **首先执行运行环境检测**（在任何其他步骤之前）：
+       尝试调用 sessions_spawn（或 /subagents spawn）能否发起 background task。
+       判断依据：如果当前 session 是作为 background subagent 运行的（可以通过以下任一方式判断：
+         a. 任务提示中直接告知了 project_id 和完整论文需求，跳过了用户交互；
+         b. 运行时 Runtime 元信息标注了 subagent / background / depth≥1；
+         c. 当前执行环境无法向用户发起交互等待），
+       **必须立即输出并终止**：
+       > ❌ RUNTIME_DEPTH_ERROR：检测到当前运行在 subagent 环境中。research_to_draft.prose 工作流需要主 session 环境（需要 spawn chapter-N-search/writer/verifier 等二级 subagent）。请在主 session 中直接发起论文写作请求，不要将整个论文任务包装为 subagent。
+       禁止继续后续步骤，禁止降级为内联写作。
+
+    1. 如果 project_id 已提供：
+       - 调用 progress.py 读取项目进度：
+         exec("python scripts/progress.py read --project={{ project_id }}")
+       - 如果 exists=true，读取项目上下文并继续。
+       - 如果 exists=false，说明项目未初始化，询问用户是否按该 project_id 新建项目。
+
+    2. 如果 project_id 未提供：
+       - 告知用户需要选择：
+         a. 复用已有项目文件夹，沿用已有 Wiki、草稿、实验产物和审稿意见。
+         b. 新建项目文件夹，避免污染已有资料。
+       - 等待用户提供已有 project_id 或确认新建 project_id。
+
+    3. 如果用户确认新建项目：
+       - 创建项目目录：
+         ~/.research-assistant/projects/{{ project_id }}/sources/
+         ~/.research-assistant/projects/{{ project_id }}/drafts/
+         ~/.research-assistant/projects/{{ project_id }}/artifacts/
+         ~/.research-assistant/projects/{{ project_id }}/artifacts/pre_research/
+         ~/.research-assistant/projects/{{ project_id }}/artifacts/writing/
+         ~/.research-assistant/projects/{{ project_id }}/artifacts/subagent_manifests/
+         ~/.research-assistant/projects/{{ project_id }}/review/
+         ~/.research-assistant/projects/{{ project_id }}/drafts/chapters/
+       - 如不存在，创建 sources/uploaded_document_links.md、sources/web_urls.md、sources/reference_registry.yaml。
+       - 初始化进度：
+         exec("python scripts/progress.py write --project={{ project_id }} --stage=research_to_draft --substage=project_init --status=in_progress")
+
+    4. 输出项目上下文：
+       - 当前 project_id
+       - project_root: ~/.research-assistant/projects/{{ project_id }}
+       - 是新建项目还是复用项目
+       - 可用的用户级 Wiki、sources、drafts、artifacts、review 情况
+
+let project_context = session "..."
+
+session "记录 prose workflow 启动状态"
+  role: spark-science-researcher
+  context: project_context
+  prompt: |
+    在完成项目复用/新建判断并拿到经过用户确认的 project_id 后，记录本次 prose workflow 已启动。
+
+    执行：
+      - 如果 `project_id` 仍为空，或用户尚未确认复用/新建哪个项目：停止当前流程，先要求用户提供或确认 project_id；不得写入任何项目目录。
+      - 如果 `project_id` 已确认：
+        exec("python scripts/progress.py mark-prose-started --project={{ project_id }} --prose-file=workflows/research_to_draft.prose")
+
+    读取 stdout：
+      - `PROSE_STARTED_OK` → 已在项目 `.progress.json` 写入 `workflow_run` 状态记录，继续阶段 1
+      - 其他结果或命令失败 → 停止并报告，禁止继续手动执行后续流程
+
+let prose_start_status = session "..."
+
+## 阶段 1：需求分析和任务分类
+
+session "分析用户需求并写入 requirement_analysis.md"
+  role: spark-science-researcher
+  context: prose_start_status
+  prompt: |
+    分析用户需求，判断任务类型和信息要素。
+
+    输入：
+    - user_request: {{ user_request }}
+    - research_topic: {{ research_topic }}
+    - document_type: {{ document_type }}
+    - target_word_count: {{ target_word_count }}
+
+    需要提取：
+    ## 关键信息要素
+    - 用户职业：专科生、本科生、研究生、博士、老师、科研人员、企业技术研发等
+    - 用户上传资料属性：已成型论文、用户自己的数据和试验结果、外部参考文献，或无法判断来源属性
+
+    ## 普通信息要素
+    - 文档类型：论文/综述/开题报告/专利/技术报告
+    - 文章字数：未明确时，论文默认按 10000 字处理
+    - 论文主题或研究方向
+    - 预期研究方法
+    - 写作语言、格式要求、学校或期刊要求
+    - 是否需要推荐选题
+    - 是否需要论文审核和优化
+
+    判断任务类型：
+    - topic_recommendation：推荐选题
+    - pre_research：论题预研或深度研究
+    - writing：文档写作
+    - revise_existing：修改已有项目
+
+    如果缺少会影响结果的关键信息，只追问必要问题：
+    - 用户职业
+    - 资料属性不明时，询问资料作为本文研究成果还是参考文献
+    - 主题太宽泛时，询问是否需要推荐选题
+
+    产物要求：
+    1. 写入：
+       ~/.research-assistant/projects/{{ project_id }}/drafts/requirement_analysis.md
+    2. 更新进度：
+       exec("python scripts/progress.py write --project={{ project_id }} --stage=research_to_draft --substage=requirement_analysis --status=in_progress")
+    3. 登记产物：
+       exec("python scripts/progress.py log_artifact --project={{ project_id }} --type=requirement_analysis --path=~/.research-assistant/projects/{{ project_id }}/drafts/requirement_analysis.md --label='需求分析' --stage=research_to_draft")
+    4. 对话中必须输出文档链接：
+       MEDIA:~/.research-assistant/projects/{{ project_id }}/drafts/requirement_analysis.md
+
+let requirement_analysis = session "..."
+
+## 阶段 2：读取知识库和项目产物
+
+session "读取用户级 Wiki、项目来源登记和已有项目产物"
+  role: spark-science-researcher
+  context: requirement_analysis
+  prompt: |
+    读取用户级知识库、项目级来源登记和项目产物，作为后续选题、预研和写作依据。
+
+    执行：
+    1. 列举用户级 Wiki 页面：
+       exec("ls ~/.research-assistant/user/wiki/")
+
+    2. 如果用户级 wiki/index.md 存在，读取：
+       read("~/.research-assistant/user/wiki/index.md")
+
+    3. 按任务需要列举 sources、drafts、artifacts、review：
+       exec("ls ~/.research-assistant/projects/{{ project_id }}/sources/")
+       exec("ls ~/.research-assistant/projects/{{ project_id }}/drafts/")
+       exec("ls ~/.research-assistant/projects/{{ project_id }}/artifacts/")
+       exec("ls ~/.research-assistant/projects/{{ project_id }}/review/")
+
+    4. 按需读取用户级 Wiki 页面、项目级 sources/uploaded_document_links.md、sources/web_urls.md、sources/reference_registry.yaml、草稿、实验记录或审稿意见，不一次性加载全部。
+
+    5. 如果用户级 Wiki、项目来源登记、本地资料链接或项目文件读取失败：
+       - 不要停止整个研究流程。
+       - 在结果中说明本地资料暂时无法读取和失败原因。
+       - 主动转入学术论文搜索和权威网络资料搜索。
+       - 后续输出必须标注哪些依据来自外部资料，哪些本地资料尚未核验。
+
+    6. 识别并输出：
+       - 可复用资料
+       - 研究热点
+       - 争议点
+       - 知识缺口
+       - 证据不足的地方
+
+    7. 针对知识缺口生成第一版 information_gaps 和 search_tasks，供后续推荐选题、预研、大纲、正文阶段复用。
+
+let project_materials = session "..."
+
+## 阶段 3：推荐选题（按需）
+
+if **task requires topic recommendation or topic is too broad and user confirms recommendation**:
+  session "推荐 3-5 个研究选题"
+    role: spark-science-researcher
+    context: project_materials
+    prompt: |
+      根据用户需求、职业、能力边界和现有材料推荐 3-5 个选题。
+
+      执行：
+      1. 读取选题推荐模板：
+         read("skills/spark-science-researcher/templates/topic_recommendation.md")
+
+      2. 搜索个人知识库。
+
+      3. 根据推荐选题需要先列出 information_gaps，再规划 search_tasks。
+
+      4. 如果本地资料不可读、资料不足，或用户明确要求最新权威依据，必须主动搜索：
+         - 学术论文：Google Scholar / Semantic Scholar / Crossref / cloud_sdk.py search_papers 等
+         - 权威网络资料：NIST、CISA、ENISA、WEF、IBM、ISACA、官方报告和行业报告
+
+      5. 执行多轮搜索和资料补全：
+         - 默认最多 50 轮。
+         - 用户明确要求继续搜索时，不受 50 轮限制。
+         - 每轮搜索后更新资料分类摘要。
+         - 如果只获得检索页或搜索摘要，标注为“搜索摘要线索”。
+
+      6. 如需要，调用学术搜索或 web_fetch 补充资料：
+         exec("python scripts/cloud_sdk.py search_papers --query='{{ research_topic }}'")
+
+      7. 必须先对搜索结果进行分类，再推荐选题。分类维度包括：
+         - 研究对象差异
+         - 问题类型差异
+         - 资料来源差异
+         - 研究方法差异
+
+      8. 示例类别：
+         - 宏观治理与企业管理类
+         - 生成式 AI 风险类
+         - 网络诈骗、钓鱼攻击、深度伪造类
+         - 员工安全意识与培训类
+         - 中小企业网络安全能力类
+         - AI 安全合规与制度建设类
+
+      9. 每个类别最多推荐 1 个选题，避免多个选题本质相似。
+
+      10. 每个选题必须严格使用模板格式，包含：
+         - 研究方向当前面临的问题
+         - 本研究计划解决的问题
+         - 创新点
+         - 研究方法
+         - 参考文献链接地址
+
+      11. 参考文献链接地址必须可追溯；如果只有检索页，标注为“检索链接”。
+
+      12. 不给出超越用户职业和实际能力的选题。
+
+      13. 输出或写入前执行格式验收：
+         - 必须有“资料分类摘要”。
+         - 每个选题必须有固定字段，不得改字段名。
+         - 每个选题至少有 1 条可追溯链接。
+         - 3-5 个选题必须来自不同资料类别、研究问题或研究方法。
+         - 用户要求详细选题推荐时，对话输出必须完整使用模板格式。
+         - 不得用“为什么推荐、推荐指数、优点、风险点、横向比较”等自由结构替代模板字段。
+         - 补充比较只能放在模板之后。
+
+      产物要求：
+      - 写入：
+        ~/.research-assistant/projects/{{ project_id }}/drafts/topic_recommendations.md
+      - 对话中输出精简版本供用户选择；精简版也必须保留模板字段。
+      - 如果用户要求详细选题推荐，对话中输出完整模板格式。
+      - 对话中必须给出推荐文件链接：
+        MEDIA:~/.research-assistant/projects/{{ project_id }}/drafts/topic_recommendations.md
+      - 写入推荐文件后必须立即短回复收尾，最多 8 行：
+        1. 说明“选题推荐已生成”。
+        2. 给出 `topic_recommendations.md` 完整路径或 MEDIA 链接。
+        3. 列出 3 个以内推荐题目标题或推荐序号。
+        4. 明确等待用户选择题目或确认是否预研。
+        5. 不得继续生成预研、大纲或正文；不得在对话中再次完整粘贴推荐文档。
+      - 更新进度：
+        exec("python scripts/progress.py write --project={{ project_id }} --stage=topic_recommendation --substage=recommend --status=done")
+      - 登记产物：
+        exec("python scripts/progress.py log_artifact --project={{ project_id }} --type=topic_recommendations --path=~/.research-assistant/projects/{{ project_id }}/drafts/topic_recommendations.md --label='推荐选题' --stage=topic_recommendation")
+
+  let selected_topic = session "等待用户选择选题或确认继续"
+
+if **user asks to expand, redo, compare, detail, refine, or formalize topic recommendations**:
+  session "按模板细化选题推荐"
+    role: spark-science-researcher
+    context: project_materials
+    prompt: |
+      用户正在继续要求选题推荐相关内容，仍属于 topic_recommendation 阶段。
+
+      执行：
+      1. 读取选题推荐模板：
+         read("skills/spark-science-researcher/templates/topic_recommendation.md")
+      2. 读取已有选题推荐文件：
+         read("~/.research-assistant/projects/{{ project_id }}/drafts/topic_recommendations.md")
+      3. 如果用户要求补充新选题或资料不足，继续按多轮资料补全协议搜索。
+      4. 输出必须完整使用模板字段：
+         - 资料分类摘要
+         - 研究方向当前面临的问题
+         - 本研究计划解决的问题
+         - 创新点
+         - 研究方法
+         - 参考文献链接地址
+      5. 不得用自由说明结构替代模板字段；比较、推荐排序和风险提示只能放在模板后的“补充比较”中。
+      6. 更新并写入：
+         ~/.research-assistant/projects/{{ project_id }}/drafts/topic_recommendations.md
+      7. 对话中必须输出文档链接：
+         MEDIA:~/.research-assistant/projects/{{ project_id }}/drafts/topic_recommendations.md
+      8. 写入后立即短回复收尾，最多 8 行；不得继续预研、大纲或正文。
+
+## 阶段 4：论题预研或深度研究（按需）
+
+session "判断是否需要论题预研或深度研究"
+  role: spark-science-researcher
+  context: requirement_analysis
+  prompt: |
+    根据需求判断是否需要预研或深度研究。这个阶段是写大纲前的硬闸门。
+
+    判断规则：
+    1. 如果写作文体是综述，通常不做数据验证，直接进入大纲和写作，除非用户明确要求深度研究。
+    2. 如果研究方法是案例研究、文献研究、数据分析对比，且用户没有上传自己的试验或调研数据结论，询问用户是否先通过案例研究和收集数据分析来验证论文主题。
+    3. 如果研究方法是编程实现、网络信息收集爬取、大数据分析、成熟算法应用：
+       - 论文尚未完成时，通常先完成论文正文，再询问是否根据正文编程实现。
+       - 如果用户明确要求先编程预研，可以进入 spark-science-coder 协作。
+    4. 如果证据不足，不得编造结论；必要占位用字母 d 掩码。
+    5. 如果用户已经确定研究问题，且具备预研能力：
+       - 必须询问用户是否进行论题预研。
+       - 用户未回答前，不得生成大纲。
+       - 如果用户确认预研，先执行预研。
+       - 预研报告和证据表写入项目目录后，只输出简短结论和关键依据。
+       - 用户确认预研报告后，才能生成大纲。
+    6. 如果用户要求写论文，主线必须是论文；不要把开题报告作为主要产物，除非用户明确要求开题报告。
+
+let pre_research_decision = session "..."
+
+if **pre_research_decision requires case study or data analysis pre-research**:
+  session "执行案例研究或数据分析类预研"
+    role: spark-science-researcher
+    context: project_materials
+    prompt: |
+      执行论题预研：
+
+      1. 读取预研报告模板和证据表模板：
+         read("skills/spark-science-researcher/templates/pre_research_report.md")
+         read("skills/spark-science-researcher/templates/evidence_table.md")
+
+      2. 判断用户上传资料是否足够支撑论题，并梳理核心论证资料需求、information_gaps 和 search_tasks。
+
+      3. 写入真实 sub-agent 预研任务计划和结果清单：
+         ~/.research-assistant/projects/{{ project_id }}/drafts/pre_research_task_plan.md
+         ~/.research-assistant/projects/{{ project_id }}/artifacts/subagent_manifests/pre_research_round_01.md
+
+         任务计划和 manifest 必须预先记录每个 sub-agent 的 label、预期 output_path、预期查询方向、验收标准。spawn 返回 accepted 后，继续补写 runId 和 childSessionKey。
+
+      4. 必须并行 spawn 至少 5 个真实后台 sub-agent。优先使用 `sessions_spawn`；slash command 环境使用 `/subagents spawn`。`sessions_spawn` 参数必须使用 `runtime:"subagent"`，且不得包含 `streamTo`。每个 sub-agent 都必须写入独立结果文件：
+         - policy-stats-researcher -> ~/.research-assistant/projects/{{ project_id }}/artifacts/pre_research/round_01_policy-stats-researcher.md
+         - academic-literature-researcher -> ~/.research-assistant/projects/{{ project_id }}/artifacts/pre_research/round_01_academic-literature-researcher.md
+         - case-region-researcher -> ~/.research-assistant/projects/{{ project_id }}/artifacts/pre_research/round_01_case-region-researcher.md
+         - industry-market-researcher -> ~/.research-assistant/projects/{{ project_id }}/artifacts/pre_research/round_01_industry-market-researcher.md
+         - counterevidence-risk-researcher -> ~/.research-assistant/projects/{{ project_id }}/artifacts/pre_research/round_01_counterevidence-risk-researcher.md
+
+      5. 每个 sub-agent 的 prompt 必须要求：
+         - 直接把完整 markdown 结果写入指定 `output_path`，不要只在对话中输出。
+         - 写入成功后，最终回复最多 8 行，必须包含 `RESULT_FILE:{output_path}`。
+         - 从指定角度尽可能多收集资料，优先读取原文、官方页面、论文页面和权威报告。
+         - 记录每次搜索的 search_no、query、source_type、publisher、year/date、url、verified_status。
+         - 提取关键数据和事实，不只列标题。
+         - 标注事实支持、反驳还是限定研究问题。
+         - 输出剩余资料缺口和下一轮检索建议。
+
+      6. 主控汇总所有 sub-agent 结果：
+         - 优先读取 `artifacts/pre_research/round_01_*.md` 结果文件。
+         - 如果 auto-announce 未送达、`deliveryStatus=failed` 或错误为 `gateway closed (4000): tick timeout`，不得继续等待；读取对应 output_path，若文件缺失，再读取独立 sub-agent transcript 的最后 assistant 输出恢复结果。
+         - 只要真实 sub-agent 已产生 background task，且结果文件或 transcript 中有可用输出，可在 manifest 中标记 `completed_with_delivery_warning` 并继续汇总；这是 delivery 恢复，不是单 agent fallback。
+         - 如果某个 label 没有 background task，或没有任何可用结果文件/transcript，必须对同一 label 重试一次真实 sub-agent；重试仍失败时停止并报告缺失 label，不得生成大纲。
+         - 更新 artifacts/evidence_table.md，字段必须包含 round_id、subagent_label、search_no、query、source_type、publisher、year/date、verified_status、key_fact、supports_or_refutes、citation_id、gap_tags。
+         - 更新 sources/reference_registry.yaml，给所有可用来源分配编号。
+         - 统计 search_count，计入所有 sub-agent 的外部检索动作。
+
+      7. 如果关键论证链未闭合且 search_count <= 50，必须继续 spawn 下一轮真实 sub-agent 补查，不得输出“资料不足”或停止。用户要求继续搜索时，不受 50 次限制。
+
+      8. 只有关键缺口仍存在且 search_count > 50，才允许结论为“资料不足”或“需调整方向”。如果 50 次以内已经形成完整论证链，可以结论为“资料充足”。
+
+      9. 预研报告必须详细写作，至少包含：研究问题、可论证主线、核心论点链、关键数据和事实、证据强度、反证与风险、资料缺口、是否适合写作、建议大纲方向。关键事实必须带 `<sup>[n]</sup>` 角标。
+
+      10. 预研完成后必须检查真实 sub-agent 任务：
+         exec("openclaw tasks list --runtime subagent --json")
+         至少 5 个本次预研 sub-agent task 必须已经创建并启动。若 task 为 succeeded，直接验收；若 task 因 `gateway closed (4000): tick timeout` 或 `deliveryStatus=failed` 未成功回传，但 output_path 或独立 transcript 中存在可用结果，按 `completed_with_delivery_warning` 验收。只有 task 未创建、未启动、或无结果文件/transcript 时，才停止并报告“OpenClaw sub-agent runtime 未成功启动或结果缺失”，不得生成大纲。
+
+      11. 用户确认预研报告前，不得生成论文大纲。
+
+      产物要求：
+      - 预研报告写入：
+        ~/.research-assistant/projects/{{ project_id }}/drafts/pre_research_report.md
+      - 证据表写入：
+        ~/.research-assistant/projects/{{ project_id }}/artifacts/evidence_table.md
+      - sub-agent 预研任务计划写入：
+        ~/.research-assistant/projects/{{ project_id }}/drafts/pre_research_task_plan.md
+      - sub-agent manifest 写入：
+        ~/.research-assistant/projects/{{ project_id }}/artifacts/subagent_manifests/pre_research_round_01.md
+      - 如果形成假设，**必须通过 wiki_ops.py 创建，不要手写 frontmatter**：
+        exec("python tools/wiki_ops.py create-page hypothesis --project={{ project_id }} --field hypothesis_id=hypothesis_001 --field research_question='<一句话研究问题>' --field research_method='<验证方法>'")
+        读 stdout 首行，确认 `WIKI_OPS_RESULT: OK` 才能继续；
+        若为 `INVALID` 则根据输出提示补字段重试；
+        目标文件路径：~/.research-assistant/projects/{{ project_id }}/drafts/hypothesis_001.md
+      - 更新进度：
+        exec("python scripts/progress.py write --project={{ project_id }} --stage=pre_research --substage=evidence_collection --status=done")
+      - 登记产物：
+        exec("python scripts/progress.py log_artifact --project={{ project_id }} --type=pre_research_report --path=~/.research-assistant/projects/{{ project_id }}/drafts/pre_research_report.md --label='预研报告' --stage=pre_research")
+        exec("python scripts/progress.py log_artifact --project={{ project_id }} --type=evidence_table --path=~/.research-assistant/projects/{{ project_id }}/artifacts/evidence_table.md --label='证据表' --stage=pre_research")
+      - 对话中必须输出文档链接：
+        MEDIA:~/.research-assistant/projects/{{ project_id }}/drafts/pre_research_report.md
+        MEDIA:~/.research-assistant/projects/{{ project_id }}/artifacts/evidence_table.md
+        MEDIA:~/.research-assistant/projects/{{ project_id }}/drafts/pre_research_task_plan.md
+        MEDIA:~/.research-assistant/projects/{{ project_id }}/artifacts/subagent_manifests/pre_research_round_01.md
+      - 写入预研报告和证据表后必须立即短回复收尾，最多 8 行：
+        1. 说明“预研报告和证据表已生成”。
+        2. 给出两个文件的完整路径或 MEDIA 链接。
+        3. 用 1-3 条列出预研结论和资料缺口。
+        4. 明确等待用户确认预研结论后再生成大纲。
+        5. 不得在同一轮继续生成 outline.json 或正文。
+
+  let pre_research_result = session "等待用户确认预研结果；用户确认前不得生成大纲"
+
+if **pre_research_decision requires spark-science-coder**:
+  session "规划 spark-science-coder 任务"
+    role: spark-science-researcher
+    context: project_materials
+    prompt: |
+      规划 spark-science-coder 任务，写清楚：
+      - 要验证的问题或假设
+      - 输入数据和资料路径
+      - 预期分析方法或编码目标
+      - 期望产物：代码、运行结果、截图、CSV、图表、实验记录等
+
+      写入：
+      ~/.research-assistant/projects/{{ project_id }}/drafts/research_plan.md
+
+      通过 progress.py 写入需要 spark-science-coder 的结构化信号：
+      exec("python scripts/progress.py write --project={{ project_id }} --stage=pre_research --substage=coder_required --context='{\"requires_coder\": true, \"execution_reason\": \"需要数据分析或编码验证\"}'")
+
+  session "询问用户是否调用 spark-science-coder"
+    prompt: |
+      已检测到需要 spark-science-coder 完成数据分析或编码验证。是否调用 spark-science-coder 执行？
+
+  if **user confirms**:
+    session "调用 spark-science-coder 执行数据分析或编码"
+      role: spark-science-coder
+      context: pre_research_decision
+      prompt: |
+        根据 spark-science-researcher 写入的 research_plan.md 执行：
+        1. 读取研究计划和相关资料。
+        2. 生成分析代码或实现代码。
+        3. 在沙箱中执行。
+        4. **实验记录页面必须通过 tools/wiki_ops.py 维护**，不要手写 frontmatter。
+           - 开始前：
+             exec("python tools/wiki_ops.py create-page experiment --project={{ project_id }} --field experiment_id=experiment_001 --field hypothesis_id=hypothesis_001 --field analysis_type=<correlation|regression|anova|algorithm|system|other>")
+           - 实验运行中：
+             exec("python tools/wiki_ops.py transition --kind=experiment --path=~/.research-assistant/projects/{{ project_id }}/artifacts/experiment_001.md --to=running")
+           - 完成：
+             exec("python tools/wiki_ops.py transition --kind=experiment --path=... --to=completed --field outcome='支持假设|部分支持|不支持假设|无法判断' --field key_result='一句话核心发现'")
+           - 失败：
+             exec("python tools/wiki_ops.py transition --kind=experiment --path=... --to=failed --field failure_reason='...'")
+           每次读 stdout 首行为 `WIKI_OPS_RESULT: OK` 才继续；INVALID 时按错误清单补字段。
+           experiment 转到 completed 时工具会自动级联更新关联 hypothesis 的状态，**不要再手工改 hypothesis 文件**。
+        5. 写入代码、图表、CSV 或运行界面截图等其他产物。
+        6. 登记产物到 progress.json（代码、图表、数据文件等）；experiment 页面由 wiki_ops 维护，不需要重复登记。
+
+    session "整合 spark-science-coder 结果"
+      role: spark-science-researcher
+      prompt: |
+        读取 spark-science-coder 生成的实验记录和 artifacts。
+        判断结果对论文论证的意义。
+        将可用结果写入 drafts/pre_research_report.md 或后续正文。
+        询问用户是否根据验证结果修改研究角度或论文。
+
+## 阶段 5：生成大纲与章节写作
+
+session "判断写作路径"
+  role: spark-science-researcher
+  context: requirement_analysis
+  prompt: |
+    根据需求判断写作路径：
+    - 论文、综述、开题报告、专利、技术报告等正式学术写作默认先生成大纲。
+    - 如果文章字数大于 5000 字，或论文未明确字数，默认按 10000 字处理，必须先生成大纲。
+    - 小于等于 5000 字的普通短文可以简化，但不能绕过事实证据、引用角标和参考文献登记。
+    - 如果用户已确定研究问题，且 pre_research_decision 表示具备预研能力，但用户尚未明确拒绝预研或确认预研结论，不得进入大纲。
+    - 如果用户要求写论文，生成论文大纲，不要生成开题报告大纲，除非用户明确要求开题报告。
+
+let writing_path = session "..."
+
+if **writing_path requires outline**:
+  session "生成文档大纲"
+    role: spark-science-researcher
+    context: project_materials
+    prompt: |
+      生成结构化大纲。
+
+      要求：
+      1. 大纲必须引用 Wiki、预研报告、证据表或搜索来源。
+      2. 生成大纲前，检查预研报告和证据表中的资料缺口；如关键章节缺资料，先按多轮资料补全协议搜索补充，默认最多 50 轮，用户要求继续搜索时不受限制。
+      3. 输出 JSON 格式，必须符合 `runtime/schema/outline_schema.yaml`：
+         {
+           "title": "文档标题",
+           "paper_type": "论文",
+           "target_word_count": 10000,
+           "citation_style": "gb_t_7714",
+           "chapters": [
+             {
+               "chapter_id": "1",
+               "chapter_title": "引言",
+               "chapter_description": "本章整体写作任务描述",
+               "research_mode": "tool_assisted",
+               "phase": 1,
+               "multimodal_hints": {
+                 "needs_figure": false,
+                 "figure_type_hint": "none",
+                 "needs_table": false
+               },
+               "status": "pending",
+               "subtasks": [
+                 {
+                   "section_id": "1.1",
+                   "section_title": "研究背景",
+                   "description": "概述研究背景与意义",
+                   "additional_materials": ""
+                 }
+               ]
+             }
+           ]
+         }
+
+      3.1. 字段语义：
+         - `paper_type`：枚举 [论文, 综述, 开题报告, 专利, 技术报告]
+         - `citation_style`：默认 `gb_t_7714`，可选 `apa` / `ieee`
+         - `research_mode`：章节研究模式
+           * `tool_assisted`：需要 chapter-search 搜文献
+           * `user_data_only`：完全基于用户上传资料，跳过文献搜索
+           * `no_search_summary`：总结章（如结论），不引入新引用
+         - `phase`：写作批次（1=可并行，2=依赖 phase 1 完成）
+           * research_mode=no_search_summary → phase=2
+           * 其他 → phase=1
+         - `multimodal_hints.figure_type_hint`：建议使用的 draw_chart 类型，枚举 `AntV`（统计图）/ `PlantUML`（流程图）/ `Infographic`（信息图）/ `none`
+         - `subtasks.section_id` 必须形如 `章号.序号`（如 `1.1`），章号前缀必须与 `chapter_id` 一致
+
+      4. 产物要求：
+      - 写入：
+        ~/.research-assistant/projects/{{ project_id }}/drafts/outline.json
+      - 立即校验大纲 schema（失败必须停下修复，不得直接进入确认）：
+        exec("python tools/outline_ops.py validate --path=~/.research-assistant/projects/{{ project_id }}/drafts/outline.json --fix")
+        读取 stdout 第一行：
+        - `OUTLINE_OPS_RESULT: OK` → 继续
+        - `OUTLINE_OPS_RESULT: INVALID` → 必须停下修复大纲后重新校验，不得继续
+        - `OUTLINE_OPS_RESULT: ERROR` → 停下并报告工具错误，不得绕过
+        `--fix` 会根据 `research_mode` 自动推断缺失的 `phase` 字段，并输出 WARNING 清单。
+      - 更新进度：
+        exec("python scripts/progress.py write --project={{ project_id }} --stage=writing --substage=outline --status=in_progress")
+      - 登记产物：
+        exec("python scripts/progress.py log_artifact --project={{ project_id }} --type=outline --path=~/.research-assistant/projects/{{ project_id }}/drafts/outline.json --label='文档大纲' --stage=writing")
+      - 对话中输出大纲摘要，并等待用户确认是否修改。
+      - 对话中必须输出文档链接：
+        MEDIA:~/.research-assistant/projects/{{ project_id }}/drafts/outline.json
+      - 写入大纲后必须立即短回复收尾，最多 8 行：
+        1. 说明“大纲已生成”。
+        2. 给出 `outline.json` 完整路径或 MEDIA 链接。
+        3. 列出 3 个以内核心章节标题。
+        4. 明确等待用户确认大纲后再生成 `chapter_task_plan.md` 和章节正文。
+        5. 不得在同一轮继续拆解章节任务或写正文。
+
+  let outline_confirmed = session "等待用户确认大纲"
+
+if **outline_confirmed**:
+  session "冻结大纲"
+    role: spark-science-researcher
+    prompt: |
+      用户首次确认 `outline.json` 后必须立即冻结大纲，固化内容不可变约束。
+
+      执行要求：
+      1. 调用冻结工具：
+         exec("python scripts/progress.py freeze-outline --project={{ project_id }} --outline-path=~/.research-assistant/projects/{{ project_id }}/drafts/outline.json")
+      2. 该工具会写入 `.progress.json`：
+         - `outline.status: frozen`
+         - `outline.outline_frozen_at`: ISO 8601 时间戳
+         - `outline.outline_hash`: outline.json 的 SHA-256
+      3. 冻结后，章节拆解、章节写作、合稿等每个阶段开始前都必须先调用：
+         exec("python scripts/progress.py verify-outline-frozen --project={{ project_id }} --outline-path=~/.research-assistant/projects/{{ project_id }}/drafts/outline.json")
+         - `OUTLINE_FROZEN_OK` → 继续
+         - `OUTLINE_FROZEN_MISMATCH` → 必须停下询问用户：
+           a. 是否解冻并重走完整确认流程（重新 freeze-outline）？
+           b. 还是回滚 outline.json 到冻结版本？
+           不得在主控自动 hot-patch 大纲后继续。
+         - `OUTLINE_NOT_FROZEN` → 可能 freeze 步骤失败或被跳过，停下重新冻结。
+
+if **writing_path requires academic writing and outline_confirmed**:
+  session "拆解章节任务并编排 subagent"
+    role: spark-science-researcher
+    context: project_materials
+    prompt: |
+      作为主控 spark-science-researcher，根据 outline.json 拆解正文写作任务。
+
+      前置校验：
+      - 调用 verify-outline-frozen 确认大纲已冻结且未被篡改：
+        exec("python scripts/progress.py verify-outline-frozen --project={{ project_id }} --outline-path=~/.research-assistant/projects/{{ project_id }}/drafts/outline.json")
+        不是 `OUTLINE_FROZEN_OK` 必须停下处理，不得继续。
+
+      适用条件：
+      - target_word_count 大于 5000；或
+      - 用户身份/场景为研究生、博士、老师、科研人员、期刊论文、投稿论文；或
+      - 大纲章节较多、资料缺口较多、单次生成可能无法覆盖全文。
+
+      执行要求：
+      0. 正文写作必须执行 `Orchestrator-subagent + Shared-state + Generator-verifier` 模式：
+         - Orchestrator-subagent：主控只负责编排、分派、恢复、合并和验收，不直接替代章节 sub-agent 写正文。
+         - Shared-state：chapter_task_plan.md、artifacts/evidence_table.md、sources/reference_registry.yaml、artifacts/writing/*.md 和 drafts/chapters/*.md 是共享状态。
+         - Generator-verifier：每章必须先由 chapter-writer 生成，再由独立 chapter-verifier 验证；verifier 未通过不得合并全文。
+      1. 读取 outline.json，逐章建立章节任务清单。
+      2. chapter_task_plan.md 必须完整继承 outline.json 的全部全局信息和所有章节信息，不得发生信息衰减；如果 outline 中任何章节没有进入任务计划，必须停止并补全。
+      2.1. `chapter_task_plan.md` 是内部执行计划，不是用户确认点。写入后不得询问用户是否继续，不得只输出任务计划就停止；必须立即进入真实章节 sub-agent 执行链，直到全文合并完成或遇到硬阻断。
+      3. 每章任务必须包含：
+         - document_title
+         - document_type
+         - research_topic
+         - research_question
+         - research_method
+         - chapter_number
+         - chapter_title
+         - target_word_count / estimated_word_count
+         - writing_goal
+         - core_question
+         - key_arguments
+         - key_points
+         - inherited_evidence
+         - citation_requirements
+         - figure_or_table_requirements
+         - previous_chapter_link
+         - next_chapter_link
+         - information_gaps
+         - search_tasks
+         - required_sources
+         - evidence_table_rows
+         - acceptance_criteria
+         - output_path: ~/.research-assistant/projects/{{ project_id }}/drafts/chapters/chapter_{{ n }}.md
+      4. 每章必须先规划真实 `chapter-search` sub-agent 任务（仅当 `research_mode=tool_assisted` 时必须，`user_data_only` 可跳过，`no_search_summary` 禁止）：
+         - label 必须形如 `chapter-{{ n }}-search`。
+         - 补充学术文献、权威数据、国别资料、政策文件、案例或理论依据。
+         - 输出本章资料摘要和证据表增量。
+         - 标注来源状态：已核验原文 / 搜索摘要线索 / 待核验。
+         - 直接写入 `~/.research-assistant/projects/{{ project_id }}/artifacts/writing/chapter_{{ n }}_search.md`，最终短回复 `RESULT_FILE:{path}`。
+         - **必须同时产出** `~/.research-assistant/projects/{{ project_id }}/artifacts/writing/chapter_{{ n }}_references.yaml`：YAML 列表，每条包含 `id`、`title`、`authors`、`year`、`source_type`、`verified_status`、`url`、`doi`、`venue`（字段定义见 `runtime/schema/entities.yaml` 的 `reference`）。`id` 在章节内可以从 1 开始独立编号；主控合并时由 `merge_references.py` 全局重新分配。
+      5. 每章再规划真实 `chapter-writer` sub-agent 任务：
+         - label 必须形如 `chapter-{{ n }}-writer`。
+         - 只负责本章正文，不直接修改其他章节。
+         - 必须绑定本章证据，不能编造文献、数据或案例。
+         - 写入对应 chapter_{{ n }}.md。
+         - 直接写入 `~/.research-assistant/projects/{{ project_id }}/drafts/chapters/chapter_{{ n }}.md`，最终短回复 `RESULT_FILE:{path}`。
+         - 正文引用统一使用 `<sup>[n]</sup>` 角标，`n` 必须使用 `sources/reference_registry.yaml` 的全局 id（phase 1b 生成后统一分配，非章节局部编号）；旧 `[[paper_id]]` 格式已废弃，严禁使用。
+         - `research_mode=user_data_only` 章节：`<sup>[n]</sup>` 只能绑定用户上传资料或用户实验数据对应的条目；不得引入搜索得到的新文献。
+         - `research_mode=no_search_summary` 章节：禁止引入任何 phase=1 章节之外的新 `<sup>[n]</sup>`；只允许复用已出现的引用 ID。
+      6. 每章再规划真实 `chapter-verifier` sub-agent 任务：
+         - label 必须形如 `chapter-{{ n }}-verifier`。
+         - 检查事实是否有来源，关键事实是否有 `<sup>[n]</sup>` 角标。
+         - 检查引用编号是否能映射到 `sources/reference_registry.yaml`。
+         - 检查本章与前后章节的逻辑关系、术语和数据是否一致。
+         - 写入 artifacts/writing/chapter_{{ n }}_verifier.md。
+         - 直接写入 `~/.research-assistant/projects/{{ project_id }}/artifacts/writing/chapter_{{ n }}_verifier.md`，最终短回复 `RESULT_FILE:{path}`。
+      7. 主控 spark-science-researcher 必须负责：
+         - 汇总各章证据表增量。
+         - 检查章节之间术语、变量、研究问题、结论是否一致。
+         - 合并所有 chapter_*.md 为对应全文草稿。
+         - 执行目标字数 95%、引用完整性、参考文献格式和章节完整性验收。
+      8. 必须使用 `sessions_spawn` 或 `/subagents spawn` 启动真实 sub-agent；`runtime:"subagent"` 时不得包含 `streamTo`。如果 OpenClaw 返回 `streamTo is only supported for runtime=acp; got runtime=subagent`，去掉 `streamTo` 立即重试一次。如果 OpenClaw 没有产生 `runtime=subagent` background task，停止并报告“OpenClaw sub-agent runtime 未成功启动”，不得直接写全文。
+      8.1. 如果章节 sub-agent 的 `deliveryStatus=failed` 或出现 `gateway closed (4000): tick timeout`，但对应章节结果文件或独立 transcript 存在可用输出，主控必须从文件/transcript 恢复并标记 `completed_with_delivery_warning`；不得继续等待，也不得改为主控单 agent 直接写该章节。
+      8.5. **开题报告专用字段注入**（仅当 outline.json 的 `paper_type` 为"开题报告"时）：
+         读取 `runtime/schema/proposal_rules.yaml`：
+           exec("python -c \"import yaml; r=yaml.safe_load(open('runtime/schema/proposal_rules.yaml',encoding='utf-8'))['proposal']; print(r)\"")
+         读取 outline.json::proposal_section_map（如不存在则按 `standard_sections[].keywords + synonyms` 关键词推断）。
+         为 `chapter_task_plan.md` 中每章注入下列开题报告专用字段（YAML fenced 代码块格式，紧随 `### Chapter {chapter_id}` 之后）：
+           - `proposal_section_id`：标准板块 ID（background/literature/method/outcomes/schedule）
+           - `proposal_section_type`：与 `standard_sections.id` 一致
+           - `required_elements`：本章必须覆盖的元素清单（含 keyword + synonyms）
+           - `proportion_target`：来自 `standard_sections.{section}.min_word_ratio`
+           - `citation_density_target`：来自 `citation_density_rules.min_citations_per_500_chars[section_id]`
+           - `student_level`：来自 `.progress.json::user_role`（undergraduate/master/phd/default）
+           - `research_period_months`：按 `student_level` 取 `research_period_defaults`
+           - `forbidden_headings`：来自 `forbidden_chapters_in_outline[].keyword`
+           - `discipline_emphasis`：按 `discipline_variants.{type}.match_keywords` 命中研究主题决定，无命中时由主控判断
+           - `proposal_search_refs`：从 `proposal_rules.yaml::proposal_artifacts.files` 读取路径列表，拼接 `~/.research-assistant/projects/{{ project_id }}/` 后填入；不得硬编码
+         字段格式必须严格按 `proposal_rules.yaml::chapter_task_plan_required_fields.format_specification`：每章 `### Chapter {chapter_id}` 标题后紧跟 ```yaml ... ``` 围栏代码块。
+         这些字段必须出现在 chapter-writer / chapter-verifier 的 prompt 中。
+      9. 写入章节任务计划：
+         ~/.research-assistant/projects/{{ project_id }}/drafts/chapter_task_plan.md
+      10. 登记产物：
+         exec("python scripts/progress.py log_artifact --project={{ project_id }} --type=chapter_task_plan --path=~/.research-assistant/projects/{{ project_id }}/drafts/chapter_task_plan.md --label='章节 subagent 任务计划' --stage=writing")
+
+  let chapter_task_plan = session "..."
+
+  session "验证 chapter_task_plan 注入完整性（开题报告专用）"
+    role: spark-science-researcher
+    context: chapter_task_plan
+    prompt: |
+      仅当 outline.json 的 `paper_type` 为"开题报告"时执行；其他文档类型直接跳过。
+
+      防 Bug #2 教训：纯文字约束不足以保证 sub-agent 真正看到字段；必须用机器校验拦截。
+
+      执行（必须先确认脚本存在，防 Bug #1 工具不存在静默跳过）：
+        exec("test -f scripts/validate_proposal.py || python -c \"import sys; sys.exit(2)\"")
+        exec("python scripts/validate_proposal.py --project={{ project_id }} --mode=check-task-plan")
+
+      读取 stdout 第一行：
+      - `PROPOSAL_CHECK_RESULT: PASS` → 进入 phase 1c，spawn chapter-writer。
+      - `PROPOSAL_CHECK_RESULT: WARN` → 输出警告清单后可继续。
+      - `PROPOSAL_CHECK_RESULT: FAIL` → 解析 stdout 第 2+ 行错误码清单（`{ERROR_CODE}: {chapter_id} - {message}`）：
+          * `E_TASK_PLAN_FIELD_MISSING` → 退回前一 session 重新生成 chapter_task_plan.md，补齐缺失字段后重新校验。
+          * 修复后重新调用本节，再次确认 PASS 才能进入下一 session。
+
+      非 PASS/WARN 时不得 spawn chapter-writer。
+
+  session "撰写正文"
+    role: spark-science-researcher
+    context: chapter_task_plan
+    prompt: |
+      撰写正文。
+
+      要求：
+      0. 章节执行前必须按 `outline.json` 的 `phase` 字段分两批：
+         - **phase=1 章节**：可并行的章节（含 `tool_assisted` 和 `user_data_only`）
+         - **phase=2 章节**：必须等 phase=1 全部 writer + verifier 通过且 reference_registry 合并完毕后才能启动（典型 `no_search_summary` 总结章）
+         按 research_mode 分支选择执行链：
+         - `tool_assisted`：完整执行 chapter-search → chapter-writer → chapter-verifier
+         - `user_data_only`：跳过 chapter-search（不搜外部文献），只 spawn chapter-writer 和 chapter-verifier；writer 必须只引用用户上传材料
+         - `no_search_summary`：phase=2 才启动；只 spawn chapter-writer 和 chapter-verifier；writer 必须基于已写好的 phase=1 章节做整合，不得引入任何 phase=1 中没有的新 `<sup>[n]</sup>`
+
+      0.0. **phase 内部的细分执行顺序**（避免多 writer 各自建独立编号体系，参考方案 2.4.10）：
+         - **phase 1a：搜索阶段**——并行 spawn 所有 phase=1 + tool_assisted 章节的 chapter-search sub-agent，各自产出 `chapter_{n}_references.yaml`，**不直接写 reference_registry.yaml**。等待全部完成（或 delivery 恢复）。每个 chapter-search sub-agent 必须同时写入 `artifacts/writing/chapter_{{ n }}_search.md`（记录搜索过程与证据）；**缺失 `_search.md` 视为该章 chapter-search 未完成，主控不得进入 phase 1b**，必须重新 spawn 该章 chapter-search 或等待交付恢复。
+           **每个 chapter-search sub-agent spawn 后必须立即记录 manifest（spawn 返回 accepted 即执行，不等 delivery）**：
+             exec("python scripts/progress.py log-manifest --project={{ project_id }} --label=chapter-{{ n }}-search --run-id=<spawn_run_id> --child-session-key=<spawn_session_key> --output-path=~/.research-assistant/projects/{{ project_id }}/artifacts/writing/chapter_{{ n }}_search.md")
+           **phase 1a 自检 cron（spawn 全部 chapter-search 后立即注册，不得跳过）**：
+           所有 chapter-search sub-agent spawn 完毕后，立即用 cron 工具注册一个周期自检任务：
+             - schedule: every 4 minutes（everyMs: 240000）
+             - sessionTarget: main（注入 systemEvent 到主 session）
+             - payload.text 格式：
+               "[PAPER_SELF_CHECK phase=1a project={{ project_id }}] 请执行 chapter-search 产物自检：对每章执行三态判断：(1)用 subagents action=list 获取活跃 sub-agent 列表；(2)_search.md 和 references.yaml 均存在且非空则正常跳过；(3)任一文件缺失且 sub-agent 仍活跃则标记等待中不报警；(4)任一文件缺失且 sub-agent 已结束则本轮记录状态跳过，下次触发再确认，连续两次则向用户报告并等待授权；(5)全部章节正常则调用 cron remove 注销本任务。"
+             - 判断逻辑（主 session 收到 systemEvent 后执行）：
+               ① `_search.md` 和 `references.yaml` 均存在且非空 → ✅ 该章正常，跳过
+               ② 任一文件缺失且对应 sub-agent 仍活跃 → ⏳ 等待中，不报警
+               ③ 任一文件缺失且对应 sub-agent 已结束 → 检查 `artifacts/.selfcheck_1a_state` 文件中是否已有该章节的③记录；若无则写入记录（`echo "ch{n}=dead_missing" >> artifacts/.selfcheck_1a_state`）本轮不报警；若已有记录则 ❌ 向用户报告："chapter-{n}-search 已结束但产物缺失，需授权处理。优先选项：spawn retry sub-agent；若选择内联补写，需用户显式授权后方可执行"
+               ④ 所有章节均为 ✅ 或已向用户报告等待授权 → 调用 cron remove 注销自检任务；若有章节处于等待授权状态，注销后等用户回复再继续 phase 1b
+             - 最大触发次数上限：15 次（约 60 分钟）；超限时主动向用户报告超时并等待指令；全部产物就绪后必须立即调用 cron remove 注销，防止残留。
+           所有 chapter-search 完成（或交付恢复）后，按「chapter-search 超时降级协议」对每章执行双条件检测：search.md 存在（条件A）且 references.yaml 存在且非空（条件B）。A=true+B=false 时，若自检 cron 已向用户报告并获得授权，按授权方式处理（retry sub-agent 或内联补写）；若自检 cron 尚未触发或用户尚未授权，则等待 cron 报告后再处理；不得在未获授权的情况下自动 spawn retry。不得进入 phase 1b 直至全部章节条件B通过。
+         - **phase 1b：registry 聚合**——所有章节通过超时降级检测后，立即调用：
+            exec("python scripts/merge_references.py --input='~/.research-assistant/projects/{{ project_id }}/artifacts/writing/chapter_*_references.yaml' --outline=~/.research-assistant/projects/{{ project_id }}/drafts/outline.json --output=~/.research-assistant/projects/{{ project_id }}/sources/reference_registry.yaml")
+            **检测脚本 stdout 中是否包含 `MERGE_RESULT: OK`**：
+            - 包含 `MERGE_RESULT: OK` → 进入 phase 1c
+            - 包含 `MERGE_RESULT: BLOCKED` → **硬阻断**：记录 progress blocked，输出缺失文件清单，禁止进入 phase 1c，等待人工干预或重新 spawn 缺失章节的 chapter-search-retry
+            - 脚本未输出任何 `MERGE_RESULT:` 行（脚本异常/崩溃）→ **硬阻断**：同上处理，不得凭退出码猜测结果
+            退出码仅作辅助参考：0=正常，1=YAML格式错误，3=文件缺失；**主判断依据为 stdout 中的 `MERGE_RESULT:` 行**。
+         - **phase 1c：写作阶段**——`reference_registry.yaml` 就绪后，并行 spawn 所有 phase=1 章节的 chapter-writer sub-agent（含 user_data_only）。每个 writer 必须把 `reference_registry.yaml` 路径作为 context 传入，写作时 `<sup>[n]</sup>` 的 `n` 直接用 registry 全局编号。 每个 writer 必须同时读取本章 outline 中的 `multimodal_hints` 字段；若 `needs_figure=true`，必须在写作开头（正文第一段之前）先发起 `draw_chart` 调用（流水线方式），写作期间等待返回；`draw_chart` 成功后立即调用 `download_charts.py` 落盘；失败时整块剔除，不留任何占位符。
+           **每个 chapter-writer sub-agent spawn 后必须立即记录 manifest（spawn 返回 accepted 即执行，不等 delivery）**：
+             exec("python scripts/progress.py log-manifest --project={{ project_id }} --label=chapter-{{ n }}-writer --run-id=<spawn_run_id> --child-session-key=<spawn_session_key> --output-path=~/.research-assistant/projects/{{ project_id }}/drafts/chapters/chapter_{{ n }}.md")
+           **phase 1c 自检 cron（spawn 全部 chapter-writer 后立即注册，不得跳过）**：
+           所有 chapter-writer sub-agent spawn 完毕后，立即用 cron 工具注册一个周期自检任务：
+             - schedule: every 4 minutes（everyMs: 240000）
+             - sessionTarget: main（注入 systemEvent 到主 session）
+             - payload.text 格式：
+               "[PAPER_SELF_CHECK phase=1c project={{ project_id }}] 请执行 chapter-writer 产物自检：对每章执行三态判断：(1)用 subagents action=list 获取活跃 sub-agent 列表；(2)chapter_{n}.md 存在且非空则正常跳过；(3)文件缺失且 sub-agent 仍活跃则标记等待中不报警；(4)文件缺失且 sub-agent 已结束则本轮记录状态跳过，下次触发再确认，连续两次则向用户报告并等待授权；(5)全部章节正常则调用 cron remove 注销本任务。"
+             - 判断逻辑（与 phase 1a 自检相同的三态判断）：
+               ① `chapter_{n}.md` 存在且非空 → ✅ 该章正常，跳过
+               ② 文件不存在且对应 sub-agent 仍活跃 → ⏳ 等待中，不报警
+               ③ 文件不存在且对应 sub-agent 已结束 → 检查 `artifacts/.selfcheck_1c_state` 文件中是否已有该章节的③记录；若无则写入记录（`echo "ch{n}=dead_missing" >> artifacts/.selfcheck_1c_state`）本轮不报警；若已有记录则 ❌ 向用户报告："chapter-{n}-writer 已结束但产物缺失，需授权处理。优先选项：spawn retry sub-agent；若选择内联补写，需用户显式授权后方可执行"
+               ④ 所有章节均为 ✅ 或已向用户报告等待授权 → 调用 cron remove 注销自检任务；若有章节处于等待授权状态，注销后等用户回复再继续 phase 1d
+             - 最大触发次数上限：15 次（约 60 分钟）；超限时主动向用户报告超时并等待指令；全部产物就绪后必须立即调用 cron remove 注销，防止残留。
+         - **phase 1d：校验阶段**——所有 chapter-writer 完成后，并行 spawn 所有 phase=1 章节的 chapter-verifier sub-agent。
+           **每个 chapter-verifier sub-agent spawn 后必须立即记录 manifest**：
+             exec("python scripts/progress.py log-manifest --project={{ project_id }} --label=chapter-{{ n }}-verifier --run-id=<spawn_run_id> --child-session-key=<spawn_session_key> --output-path=~/.research-assistant/projects/{{ project_id }}/artifacts/writing/chapter_{{ n }}_verifier.md")
+         - **phase 2：延后写作**——phase=1 verifier 全部通过后才能 spawn phase=2 章节的 chapter-writer 和 chapter-verifier。phase=2 writer 必须读所有 phase=1 章节内容 + reference_registry.yaml，不得引入 phase=1 章节中未出现过的新 `<sup>[n]</sup>`。spawn 后必须立即记录 manifest：
+           **chapter-writer spawn 后**：
+             exec("python scripts/progress.py log-manifest --project={{ project_id }} --label=chapter-{{ n }}-writer --run-id=<spawn_run_id> --child-session-key=<spawn_session_key> --output-path=~/.research-assistant/projects/{{ project_id }}/drafts/chapters/chapter_{{ n }}.md")
+           **chapter-verifier spawn 后**：
+             exec("python scripts/progress.py log-manifest --project={{ project_id }} --label=chapter-{{ n }}-verifier --run-id=<spawn_run_id> --child-session-key=<spawn_session_key> --output-path=~/.research-assistant/projects/{{ project_id }}/artifacts/writing/chapter_{{ n }}_verifier.md")
+
+      0.1. 每章 chapter-writer 必须更新进度并校验大纲未被篡改：
+         exec("python scripts/progress.py verify-outline-frozen --project={{ project_id }} --outline-path=~/.research-assistant/projects/{{ project_id }}/drafts/outline.json")
+         不是 `OUTLINE_FROZEN_OK` 必须停下处理。
+      1. 如果有 outline.json，必须按大纲和 chapter_task_plan.md 逐章写作。
+      2. 用户确认大纲后，连续写完整篇正文；除非用户主动中断、明确要求暂停、改变大纲/题目，或遇到 sub-agent runtime/权限/必须用户补资料的硬阻断，不要每写完一章就询问用户是否继续。
+      2.1. 允许发送阶段性进度更新，但进度更新后必须继续执行下一章或下一步；不得把进度更新作为等待用户确认。
+      3. **phase=1 + research_mode=tool_assisted 章节**：每章写作前必须 spawn 真实 `chapter-{{ n }}-search` sub-agent：检查该章 information_gaps，按 search_tasks 多轮搜索补充必要资料，并写入 `artifacts/writing/chapter_{{ n }}_search.md`，**同时产出** `artifacts/writing/chapter_{{ n }}_references.yaml`。
+      3.1. **phase=1 + research_mode=user_data_only 章节**：跳过 chapter-search；如用户上传材料中包含可引用的文献信息，仍可手工产出 `chapter_{{ n }}_references.yaml`，否则该文件可缺失。
+      3.2. **phase=2 + research_mode=no_search_summary 章节**：禁止 spawn chapter-search，禁止产出 `chapter_{{ n }}_references.yaml`。
+      4. 每章写作时必须 spawn 真实 `chapter-{{ n }}-writer` sub-agent：只写该章，绑定本章证据，写入 `drafts/chapters/chapter_{{ n }}.md`。正文引用统一使用 `<sup>[n]</sup>` 角标，旧 `[[paper_id]]` 格式严禁使用。**phase 1c 启动 writer 前 reference_registry.yaml 必须已通过 phase 1b 生成；否则不得启动 writer。**
+      5. 每章完成后必须 spawn 真实 `chapter-{{ n }}-verifier` sub-agent：输出 `artifacts/writing/chapter_{{ n }}_verifier.md`。
+      5.1. verifier 未通过时，必须继续 spawn 修订用真实 sub-agent 或把同一章节退回 writer 修订；不得由主控直接代写该章绕过 writer/verifier。
+      5.2. （已合并到 0.0 phase 1b；旧规则保留为兼容说明）如因 phase=2 章节产生新引用（极少数允许的边缘情况），需要重新跑 `merge_references.py` 时同样使用上述命令。
+      6. 正式学术写作必须先逐章写入 drafts/chapters/chapter_{{ n }}.md，禁止绕过章节文件直接写 drafts/full_draft.md、drafts/paper_v1.md、drafts/review_v1.md、drafts/proposal_v1.md、drafts/patent_v1.md 或 drafts/report_v1.md；全部章节完成并通过 verifier 后再由 `finalize_draft.py` 合并为 `drafts/full_draft.md`。
+      7. 所有关键论点必须引用 Wiki、预研报告、证据表、文献、数据、案例或实验产物，并使用 `<sup>[n]</sup>` 角标。
+      8. 没有依据的数据不得编造；必要占位使用字母 d 掩码并提示需要真实数据。
+      9. 正文必须与 requirement_analysis.md 中抽取的用户职业、文档类型、目标字数、论文主题、研究方法和格式要求一致。
+      10. 第一次完成正文时应尽可能达到 target_word_count；如果模型窗口不足，继续分章节写作后合并，不得用“初稿未达标”代替完成目标。
+      11. 写完后生成 artifacts/citation_audit.md 和 artifacts/writing_verifier_report.md，检查正文长度、章节完整性、引用完整性和参考文献格式；如果低于 target_word_count 的 95%，自动扩写薄弱章节并重新合并，不要直接要求用户再次确认是否扩写。
+      12. 合稿统一写入 `drafts/full_draft.md`，该文件保留 registry id 引用编号并包含 `<!-- BODY_START -->` marker。final check 通过后再原子写入 document_type 对应兼容路径：
+         - 论文：drafts/paper_v1.md
+         - 综述：drafts/review_v1.md
+         - 开题报告：drafts/proposal_v1.md
+         - 专利：drafts/patent_v1.md
+         - 技术报告：drafts/report_v1.md
+      13. 修改已有文档时写入 v2/v3，不覆盖旧版本。
+      14. 参考文献必须尽量使用规范格式；搜索摘要线索只能作为线索，必须在正文或参考文献说明中标注待核验。
+      15. 每章完成后更新进度：
+         exec("python scripts/progress.py write --project={{ project_id }} --stage=writing --substage=writing_chapter_{{ n }} --context='{\"chapter\": {{ n }}}'")
+      16. 合并全文前必须按顺序执行下列前置检查，任一项未通过则不得触发合并：
+         0. 合稿前必须再次校验大纲未被篡改：
+            exec("python scripts/progress.py verify-outline-frozen --project={{ project_id }} --outline-path=~/.research-assistant/projects/{{ project_id }}/drafts/outline.json")
+            非 `OUTLINE_FROZEN_OK` 必须停下处理，不得触发合并。
+         a. 列出已生成章节文件清单、章节 search 文件清单、章节 verifier 文件清单，并检查 `openclaw tasks list --runtime subagent --json`；缺少任何大纲章节、章节 search、章节 verifier、真实 `chapter-search/chapter-writer/chapter-verifier` sub-agent task 时不得合并。
+         b. 在合并之前必须调用引用完整性校验（含 P0 新增的 4 个 flag）：
+            exec("python tools/citation_check.py --project={{ project_id }} --check-research-mode --check-placeholders --check-duplicate-sections --warn-frequency=10 --outline=~/.research-assistant/projects/{{ project_id }}/drafts/outline.json")
+            新 flag 语义：
+            - `--check-research-mode`：验证 `no_search_summary` 章节没有引入 phase=1 中不存在的新引用（`E_NEW_CITATION_IN_NO_SEARCH`）
+            - `--check-placeholders`：检测 `[参考文献占位]` / `[待补充]` / `[citation needed]` / `[TODO ...]` 占位符；同时检测 `<sup>[Rn]</sup>`、`[[paper_id]]` 等非规范引用格式（`E_NONSTANDARD_CITATION_FORMAT`）
+            - `--check-duplicate-sections`：检测 `## 参考文献` 重复段（chapter-writer 误生成假参考文献列表的常见 bug）
+            - `--warn-frequency=10`：单章同一 `[n]` 被引用超过 10 次时发软警告
+         b1. 同时校验 subagent manifest 完整性（spawn 记录是否齐全）：
+            exec("python tools/citation_check.py --project={{ project_id }} --check-manifests --outline=~/.research-assistant/projects/{{ project_id }}/drafts/outline.json")
+            读取 stdout 第一行：
+            - `CITATION_CHECK_RESULT: HARD_ERROR`（含 `E_MANIFEST_MISSING`）→ 必须先为每个缺失的 subagent 补写 manifest 文件（`progress.py log-manifest`），补写后重跑 b1，不得进入合并。
+            - `CITATION_CHECK_RESULT: PASS` → 继续进入合并流程。
+            HARD_ERROR 未消除时不得进入合并，不得输出 `MEDIA:` 正文链接。
+      17. 只有 `all_chapters_done=true`、全部章节文件齐全、全部 verifier 通过、`citation_audit.md` 通过、`writing_verifier_report.md` 通过、全文达到 target_word_count 的 95% 后，才允许输出 `MEDIA:` 正文最终链接。
+      18. 合并全文后，如未达到 target_word_count 的 95%，只能输出“仍在扩写/未达标”的阶段性说明和缺口，并继续扩写薄弱章节；不得询问用户是否继续，不得输出 `MEDIA:` 正文最终链接。
+
+  session "合稿前引用完整性校验"
+    role: spark-science-researcher
+    prompt: |
+      合稿前必须用工具校验引用完整性，禁止靠人工判断。
+
+      执行（必须开启 P0 新增的 4 个 flag）：
+        exec("python tools/citation_check.py --project={{ project_id }} --check-research-mode --check-placeholders --check-duplicate-sections --warn-frequency=10 --outline=~/.research-assistant/projects/{{ project_id }}/drafts/outline.json")
+
+      把工具 stdout 完整粘贴到本会话上下文，便于下游分支判断。
+      工具输出第一行格式固定：CITATION_CHECK_RESULT: HARD_ERROR | SOFT_WARNING | PASS
+
+  let citation_check_result = session "..."
+
+  if **citation_check_result contains "CITATION_CHECK_RESULT: HARD_ERROR"**:
+    try:
+      session "自动修复引用硬错误（最多 1 次）"
+        role: spark-science-researcher
+        context: citation_check_result
+        prompt: |
+          citation_check 报告了硬错误。根据错误清单做精准修复：
+          - E_REGISTRY_FIELD：到 sources/reference_registry.yaml 修正对应条目字段
+          - E_ORPHAN_CITATION：要么在 registry 增加缺失编号的条目，要么修正正文中错误的引用编号
+          - E_REGISTRY_DUPLICATE_ID：合并或重新编号
+          - E_REGISTRY_YAML_PARSE / E_REGISTRY_MISSING：修正 YAML 文件本身
+          - E_NONSTANDARD_CITATION_FORMAT：到触发错误的章节文件，把 `[Rn]`、`<sup>[Rn]</sup>`、`[[paper_id]]` 等改为 `<sup>[n]</sup>`（n 为 registry 全局 id）
+          - E_PLACEHOLDER_FOUND：到触发错误的章节文件，将占位文字替换为真实内容或删除
+          - E_NEW_CITATION_IN_NO_SEARCH：到 no_search_summary 章节，删除新引入的引用编号，或返回大纲阶段调整该章 research_mode
+          - E_DUPLICATE_REFERENCE_SECTION：到触发错误的章节文件，删除章节内自行生成的 `## 参考文献` 段落
+
+          修复完成后立即重新调用（保持与初次调用相同的 flag 集合）：
+            exec("python tools/citation_check.py --project={{ project_id }} --check-research-mode --check-placeholders --check-duplicate-sections --warn-frequency=10 --outline=~/.research-assistant/projects/{{ project_id }}/drafts/outline.json")
+
+          再次确认输出首行变为 PASS 或 SOFT_WARNING 后才能继续。
+    retry: 1
+    catch:
+      session "上报硬错误，停止合稿"
+        role: spark-science-researcher
+        prompt: |
+          citation_check 经过 1 次自动修复后仍存在硬错误。
+
+          必须执行：
+          1. 把完整错误清单输出给用户。
+          2. 通过 progress.py 把当前阶段状态置为 blocked：
+             exec("python scripts/progress.py write --project={{ project_id }} --stage=writing --substage=citation_blocked --status=blocked --context='{\"reason\": \"citation_check hard error after auto-fix\"}'")
+          3. 明确告知用户：不得继续合稿，不得输出最终正文链接，等待用户人工修复后重试。
+
+  elif **citation_check_result contains "CITATION_CHECK_RESULT: SOFT_WARNING"**:
+    session "记录引用软警告并继续合稿"
+      role: spark-science-researcher
+      context: citation_check_result
+      prompt: |
+        citation_check 通过硬校验，但存在软警告。
+        把警告清单原样输出给用户作为提醒，然后继续合稿流程，不阻断。
+
+  else:
+    session "引用校验通过，继续合稿"
+      role: spark-science-researcher
+      prompt: |
+        citation_check 结果为 PASS，引用完整性已确认，继续合稿。
+
+  session "格式后处理和产物登记"
+    role: spark-science-researcher
+    prompt: |
+      写作完成后，严格执行 v1.9 finalize 链：
+
+      0. 合并章节为 registry-id 版本全文：
+         exec("python scripts/finalize_draft.py --project={{ project_id }} --project-root=~/.research-assistant/projects/{{ project_id }}")
+         - 输出文件必须是 `drafts/full_draft.md`，并在正文起点插入 `<!-- BODY_START -->`。
+         - 读取 stdout 中的 `COMPAT_BASENAME: <compat_basename>`；后续所有 `<compat_basename>` 必须替换为这个 stdout 值，不能依赖 shell 环境变量。
+         - `full_draft.md` 中的 `<sup>[n]</sup>` 在 finalize_references 之前始终是 registry id，任何后处理脚本不得重编号。
+
+      1. 对 `drafts/full_draft.md` 运行会改变正文结构或引用集合的后处理脚本。所有脚本必须在 `finalize_references.py` 之前运行；standard citation check 通过后不得再修改 `full_draft.md`。
+         exec("python scripts/indent_paragraphs.py --input=~/.research-assistant/projects/{{ project_id }}/drafts/full_draft.md --output=~/.research-assistant/projects/{{ project_id }}/drafts/full_draft.md")
+         exec("python scripts/clean_paper_images.py --paper=~/.research-assistant/projects/{{ project_id }}/drafts/full_draft.md --output=~/.research-assistant/projects/{{ project_id }}/drafts/full_draft.md --report=~/.research-assistant/projects/{{ project_id }}/artifacts/cleanup_report.md --project-root=~/.research-assistant/projects/{{ project_id }}/")
+         exec("python scripts/validate_figures.py --paper=~/.research-assistant/projects/{{ project_id }}/drafts/full_draft.md --project-root=~/.research-assistant/projects/{{ project_id }}/")
+         exec("python scripts/validate_tables.py --paper=~/.research-assistant/projects/{{ project_id }}/drafts/full_draft.md")
+         - `FIGURE_CHECK_RESULT: FAIL` 或 `TABLE_CHECK_RESULT: FAIL` 必须停下修复，不得登记正文产物。
+         - 如果在 `finalize_references.py` 之后又修改了影响引用集合的文件，必须从 `finalize_references.py` 重新执行，不能只重跑 final check。
+
+      2. **开题报告专用校验**（仅当 outline.json 的 `paper_type` 为"开题报告"时执行）：
+         exec("test -f scripts/validate_proposal.py || python -c \"import sys; sys.exit(2)\"")
+         exec("python scripts/validate_proposal.py \
+           --project={{ project_id }} \
+           --outline=~/.research-assistant/projects/{{ project_id }}/drafts/outline.json \
+           --draft=~/.research-assistant/projects/{{ project_id }}/drafts/full_draft.md")
+         - `PROPOSAL_CHECK_RESULT: FAIL` → 按错误码退回修复，直到不再出现 FAIL。
+         - `PROPOSAL_CHECK_RESULT: WARN` → 输出警告清单，可继续。
+         - `PROPOSAL_CHECK_RESULT: PASS` → 直接继续。
+         - `proposal_reference_candidates.yaml` 如存在，phase 1b 的 `merge_references.py` 应通过 `--extra-input` 合入 registry。
+
+      3. standard citation check：确认 registry id 正文与 `sources/reference_registry.yaml` 一致。
+         exec("python tools/citation_check.py --project={{ project_id }} --mode=standard --scan-merged --check-research-mode --check-placeholders --check-duplicate-sections --warn-frequency=10 --outline=~/.research-assistant/projects/{{ project_id }}/drafts/outline.json")
+         - `CITATION_CHECK_RESULT: HARD_ERROR` → 必须先修复 `full_draft.md` 或 registry，不得进入 finalize_references。
+         - PASS 或 SOFT_WARNING 才能继续。
+
+      4. 生成 display_seq 最终稿与编号映射：
+         exec("python scripts/finalize_references.py --project={{ project_id }} --project-root=~/.research-assistant/projects/{{ project_id }}")
+         - 输入：`drafts/full_draft.md`、`sources/reference_registry.yaml`、`drafts/outline.json`。
+         - 输出：`drafts/full_draft_final.md`、`artifacts/citation_number_map.yaml`。
+         - 若 `abstract_failed=true` 造成 `full_draft.md` 头部存在 WARNING 注释，`finalize_references.py` 会在生成 `full_draft_final.md` 时移除该 HTML 注释；人工补全提示只保留在中间稿。
+
+      5. final citation check：校验最终稿、map 与参考文献列表一致。
+         exec("python tools/citation_check.py --project={{ project_id }} --mode=final --draft=~/.research-assistant/projects/{{ project_id }}/drafts/full_draft_final.md --map=~/.research-assistant/projects/{{ project_id }}/artifacts/citation_number_map.yaml --registry=~/.research-assistant/projects/{{ project_id }}/sources/reference_registry.yaml")
+         - HARD_ERROR 未消除前不得登记正文产物，也不得写兼容路径。
+
+      6. final check 通过后，唯一兼容路径写入点是 `atomic_copy.py`：
+         exec("python scripts/atomic_copy.py --src=~/.research-assistant/projects/{{ project_id }}/drafts/full_draft_final.md --dst=~/.research-assistant/projects/{{ project_id }}/drafts/<compat_basename>.md")
+         - `atomic_copy.py` 的 hash 校验只验证读入内容与临时文件写出内容一致；传错 src/dst 由 workflow 的路径约束防止。
+
+      7. 更新进度并登记正文产物：
+         - 执行前再次确认全文达到 target_word_count 的 95%，所有大纲章节都已合并，`artifacts/citation_audit.md` 和 `artifacts/writing_verifier_report.md` 已通过，且 `openclaw tasks list --runtime subagent --json` 显示章节搜索、章节写作、章节 verifier 的真实 sub-agent task 已完成。
+         exec("python scripts/progress.py write --project={{ project_id }} --stage=writing --status=done")
+         exec("python scripts/progress.py log_artifact --project={{ project_id }} --type=draft --path=~/.research-assistant/projects/{{ project_id }}/drafts/<compat_basename>.md --label='正文初稿' --stage=writing")
+
+      8. 对话中必须输出正文文档链接：
+         MEDIA:~/.research-assistant/projects/{{ project_id }}/drafts/<compat_basename>.md
+
+## 阶段 6：论文审核协作（按需）
+
+if **document_type is 论文 or 综述 or paper or user asks for review**:
+  session "触发 spark-science-reviewer 审核"
+    role: spark-science-researcher
+    prompt: |
+      论文正文已输出。对于研究生/博士/期刊论文，默认自动触发 spark-science-reviewer 审稿，无需用户二次确认。
+      如果 requirement_analysis.md 中 skip_review=true，则跳过；否则直接进入审稿阶段。
+
+  if **(document_type is 论文 or 综述 or paper) and (requirement_analysis does not contain skip_review=true)**:
+    session "调用 spark-science-reviewer 审核论文"
+      role: spark-science-reviewer
+      prompt: |
+        读取论文正文，执行多维度审稿，生成 review/comments_r1.md。
+        审稿维度包括真实性、逻辑、表达、学术性、格式、AIGC 风险、重复性。
+        登记审稿意见产物到 progress.json。
+
+    session "调用 text-optimizer 生成 AIGC/降重候选"
+      role: spark-science-text-optimizer
+      prompt: |
+        说明：
+        - reviewer 只做逻辑/学术/表达/格式审查，不输出 AIGC 标注，也不提供 similar_text。
+        - 本 session 主动扫描论文，独立判断哪些段落需要降 AIGC 或降重。
+        - reduce_repetition 需要 similar_text（查重命中的相似来源）；若用户未提供查重报告，
+          本轮跳过 reduce_repetition，仅执行段落级 deaigc 扫描。
+
+        严格按 text-optimizer SKILL.md 流程执行（不得自己改写，违反时契约测试会拦截）：
+
+        1. 段落级 AIGC 预扫，通过环境变量传入内容（禁止直接内联进 shell 命令，防注入）：
+             export SDK_CONTENT="<段落内容>"
+             export SDK_REQUEST_ID="deaigc_{{ project_id }}_r1_p<段号>"
+             python scripts/cloud_sdk.py deaigc \
+               --content "$SDK_CONTENT" \
+               --request-id "$SDK_REQUEST_ID"
+           产物：artifacts/deaigc_candidates/paragraph_r<n>.md
+
+        2. 降重候选（仅当用户提供了查重报告，存在 similar_text 时执行）：
+             export SDK_PAPER_PART="<待降重段>"
+             export SDK_SIMILAR_TEXT="<查重命中的相似来源>"
+             export SDK_REQUEST_ID="dedup_{{ project_id }}_r1_p<段号>"
+             python scripts/cloud_sdk.py reduce_repetition \
+               --paper-part "$SDK_PAPER_PART" \
+               --similar-text "$SDK_SIMILAR_TEXT" \
+               --request-id "$SDK_REQUEST_ID"
+           产物：artifacts/dedup_candidates/candidate_r<n>.md
+
+        3. 登记每条候选产物（每条独立登记）：
+           exec("python scripts/progress.py log_artifact --project={{ project_id }} \
+             --type=deaigc_candidate \
+             --path=<候选文件完整路径> \
+             --label='r1 段落降 AIGC 候选' --stage=writing")
+
+        4. 契约校验（强制）：
+           exec("python scripts/validate_text_optimizer_artifacts.py ~/.research-assistant/projects/{{ project_id }}")
+           若返回非 0，输出"契约违规"并终止，不得继续。
+
+        5. 短回复收尾：列出所有候选文件路径 + session_id，告知 researcher 候选已就绪。
+
+    let text_optimizer_result = session "..."
+
+    session "根据审稿意见规划修改，整合候选"
+      role: spark-science-researcher
+      prompt: |
+        读取 review/comments_r1.md。
+        将意见分类为真实性、逻辑、表达、学术性、格式、AIGC、重复性等问题。
+
+        AIGC/重复性问题处理（完整协议见 spark-science-researcher/SKILL.md 第 9.1 节）：
+
+        若 text_optimizer_result 中存在候选产物（目录非空）：
+          Step 1：逐条读取候选文件，确认包含 session_id（32 位 hex）；
+                  不含则拒绝整合，上报"契约违规，候选非 SDK 真实产物"。
+          Step 2：逐条向用户展示原文段落 / SDK 候选段落 / session_id 三段对照；
+                  等用户明确确认，不得批量自动应用。
+          Step 3：用户确认后，按章节编号+段落序号将候选替换进 paper_v2.md；
+                  必须保留原 <sup>[n]</sup> 引用角标；候选丢失引用时人工补回；
+                  必须保持前后段论证链一致，改动过大时调整衔接句。
+          Step 4：在 review/comments_r1.md 末尾追加"## AIGC/重复性修订记录"
+                  （候选 session_id、整合位置、是否保留引用、是否调整衔接）。
+          Step 5：更新进度并登记新版本：
+                  exec("python scripts/progress.py write --project={{ project_id }} \
+                    --stage=writing --substage=text_optimizer_integration --status=done")
+                  exec("python scripts/progress.py log_artifact --project={{ project_id }} \
+                    --type=draft \
+                    --path=~/.research-assistant/projects/{{ project_id }}/drafts/paper_v2.md \
+                    --label='第2版论文（含 AIGC/重复性整合）' --stage=writing")
+
+        其他问题（真实性/逻辑/表达/学术性/格式）照常修改，生成 paper_v2.md，不覆盖旧版本。
+        若无 AIGC/重复性候选，直接生成 paper_v2.md 并登记：
+          exec("python scripts/progress.py log_artifact --project={{ project_id }} \
+            --type=draft \
+            --path=~/.research-assistant/projects/{{ project_id }}/drafts/paper_v2.md \
+            --label='第2版论文' --stage=writing")
+        更新 progress.json。
+
+## 输出
+
+- 需求分析：~/.research-assistant/projects/{{ project_id }}/drafts/requirement_analysis.md
+- 推荐选题：~/.research-assistant/projects/{{ project_id }}/drafts/topic_recommendations.md
+- 预研报告：~/.research-assistant/projects/{{ project_id }}/drafts/pre_research_report.md
+- 证据表：~/.research-assistant/projects/{{ project_id }}/artifacts/evidence_table.md
+- 研究计划：~/.research-assistant/projects/{{ project_id }}/drafts/research_plan.md
+- 假设文件：~/.research-assistant/projects/{{ project_id }}/drafts/hypothesis_*.md
+- 大纲文件：~/.research-assistant/projects/{{ project_id }}/drafts/outline.json
+- 正文草稿：~/.research-assistant/projects/{{ project_id }}/drafts/*_v1.md
+- 修改版本：~/.research-assistant/projects/{{ project_id }}/drafts/*_v2.md
+- 审稿意见：~/.research-assistant/projects/{{ project_id }}/review/comments_r*.md

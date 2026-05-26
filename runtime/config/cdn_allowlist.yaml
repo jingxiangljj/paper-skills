@@ -1,0 +1,17 @@
+# CDN 域名白名单
+# 用于 validate_figures.py 校验图片 URL 的域名合法性
+#
+# 设计原因：
+# - 避免在 figure_schema.yaml 中硬编码域名
+# - 环境迁移或 CDN 变更时，只需修改此文件
+# - 历史论文图片校验不会因域名变更而失败
+
+allowed_domains:
+  - files-storage.ioss.xfinfr.com  # paper-agent 当前 CDN（测试确认）
+
+  # 未来可能的域名（待确认后取消注释）
+  # - cdn.paper-agent.com
+  # - static.research-assistant.com
+
+# 更新记录：
+# 2026-05-13: 初始版本，基于 draw_chart_test_report.md 测试结果

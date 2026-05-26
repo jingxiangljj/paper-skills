@@ -1,0 +1,70 @@
+# Table Block Schema
+# Version: 1.0.0
+# Used by: scripts/validate_tables.py
+# Validates: table blocks in paper drafts (paper_v*.md)
+
+table_block:
+  description: "论文正文中的表格块（Markdown GFM pipe table）"
+
+  structure:
+    - "标题行：**表 x-y 标题**"
+    - "空行（可选）"
+    - "表头行：| 列1 | 列2 | ... |"
+    - "分隔行：| --- | --- | ... |"
+    - "数据行：| 数据1 | 数据2 | ... |"
+    - "（可选）来源标注行：（来源：<sup>[n]</sup>）"
+
+  fields:
+    - name: chapter_num
+      type: integer
+      required: true
+      description: "表编号的章号部分（如 3-1 里的 3）"
+
+    - name: seq_num
+      type: integer
+      required: true
+      description: "表编号的序号部分（如 3-1 里的 1）"
+
+    - name: caption
+      type: string
+      required: true
+      min_length: 2
+      description: "表标题文本"
+
+    - name: header_row
+      type: list
+      required: true
+      min_columns: 2
+      description: "表头列名列表"
+
+    - name: data_rows
+      type: list
+      required: true
+      min_rows: 1
+      description: "数据行列表"
+
+    - name: source_citation
+      type: string
+      required: false
+      pattern: "^[（(]来源：<sup>\\[\\d+(?:,\\s*\\d+)*\\]</sup>[）)]$"
+      description: "可选；如果表格数据来自文献，必须有此标注。全角/半角括号均接受（校验前归一化）"
+
+  position_rules:
+    - "表标题（**表 x-y 标题**）必须置于表格上方"
+    - "表标题和表格之间可以有空行"
+    - "来源标注（如有）必须置于表格下方"
+
+  format_rules:
+    - "必须使用标准 GFM pipe table（| 分隔）"
+    - "禁止使用 HTML table（<table>）"
+    - "所有数据行的列数必须与表头一致"
+
+  numbering_rules:
+    - "chapter_num 必须与所在章一致"
+    - "同一章内 seq_num 从 1 开始连续递增"
+    - "图和表独立编号（图 3-1 和 表 3-1 可以并存）"
+
+  citation_rules:
+    - "如果数据来源于文献，必须有 source_citation 行"
+    - "source_citation 中的 <sup>[n]</sup> 必须能映射到 reference_registry"
+    - "原创数据可以不带 source_citation"

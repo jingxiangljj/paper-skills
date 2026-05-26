@@ -1,0 +1,46 @@
+# Citation Number Map Schema
+# Version: 1.0.0
+# Used by: scripts/finalize_references.py, tools/citation_check.py --mode=final
+# Validates: projects/{project_id}/artifacts/citation_number_map.yaml
+# NOTE: This file is documentation only. Authoritative validation lives in
+# scripts/finalize_references.py:validate_citation_map() and
+# tools/citation_check.py:run_final_check(). Keep these in sync manually.
+
+citation_number_map:
+  description: "Mapping from final display sequence numbers to source registry ids."
+  fields:
+    - name: generated_at
+      type: string
+      required: true
+      description: "UTC timestamp in ISO-8601 basic Z form."
+
+    - name: source_registry
+      type: string
+      required: true
+      default: sources/reference_registry.yaml
+
+    - name: total_cited
+      type: integer
+      required: true
+      description: "Number of cited registry entries in first-appearance order."
+
+    - name: entries
+      type: list
+      required: true
+      item_schema: citation_number_map_entry
+
+citation_number_map_entry:
+  fields:
+    - name: display_seq
+      type: integer
+      required: true
+      description: "Final displayed reference number, contiguous from 1."
+
+    - name: registry_id
+      type: integer
+      required: true
+      description: "Original id in sources/reference_registry.yaml."
+
+    - name: title
+      type: string
+      required: true

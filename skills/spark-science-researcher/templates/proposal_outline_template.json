@@ -1,0 +1,87 @@
+{
+  "title": "（占位）开题报告题目",
+  "paper_type": "开题报告",
+  "target_word_count": 8000,
+  "citation_style": "gb_t_7714",
+  "proposal_section_map": {
+    "background":  ["1"],
+    "literature":  ["2"],
+    "method":      ["3"],
+    "outcomes":    ["4"],
+    "schedule":    ["5"]
+  },
+  "chapters": [
+    {
+      "chapter_id": "1",
+      "chapter_title": "选题背景与研究意义",
+      "chapter_description": "阐述研究的政策/行业/学术背景，论证理论意义和实践意义",
+      "research_mode": "tool_assisted",
+      "phase": 1,
+      "proposal_section_id": "background",
+      "min_word_ratio": 0.10,
+      "required_elements": ["政策或行业背景", "理论意义", "实践意义"],
+      "subtasks": [
+        {"section_id": "1.1", "section_title": "选题背景", "description": "政策/行业/学术背景"},
+        {"section_id": "1.2", "section_title": "研究意义", "description": "理论意义与实践意义"}
+      ]
+    },
+    {
+      "chapter_id": "2",
+      "chapter_title": "国内外研究现状",
+      "chapter_description": "梳理国内外研究脉络，指出现有研究不足",
+      "research_mode": "tool_assisted",
+      "phase": 1,
+      "proposal_section_id": "literature",
+      "min_word_ratio": 0.30,
+      "required_elements": ["国外研究", "国内研究", "研究述评或不足"],
+      "subtasks": [
+        {"section_id": "2.1", "section_title": "国外研究现状", "description": "国外研究脉络"},
+        {"section_id": "2.2", "section_title": "国内研究现状", "description": "国内研究脉络"},
+        {"section_id": "2.3", "section_title": "研究述评", "description": "现有研究的不足与本研究的切入点"}
+      ]
+    },
+    {
+      "chapter_id": "3",
+      "chapter_title": "研究内容与研究方法",
+      "chapter_description": "明确研究目标、研究内容、研究方法、技术路线",
+      "research_mode": "tool_assisted",
+      "phase": 1,
+      "proposal_section_id": "method",
+      "min_word_ratio": 0.25,
+      "required_elements": ["研究目标", "研究内容", "研究方法"],
+      "subtasks": [
+        {"section_id": "3.1", "section_title": "研究目标", "description": "总体目标与具体目标"},
+        {"section_id": "3.2", "section_title": "研究内容", "description": "主要研究任务"},
+        {"section_id": "3.3", "section_title": "研究方法与技术路线", "description": "方法选择与论证"}
+      ]
+    },
+    {
+      "chapter_id": "4",
+      "chapter_title": "预期成果与创新点",
+      "chapter_description": "按 4 层结构（论文成果/理论认知/能力提升/实践应用）撰写",
+      "research_mode": "user_data_only",
+      "phase": 2,
+      "proposal_section_id": "outcomes",
+      "min_word_ratio": 0.10,
+      "required_elements": ["预期成果", "创新点"],
+      "subtasks": [
+        {"section_id": "4.1", "section_title": "预期成果", "description": "按用户职业匹配预期层次"},
+        {"section_id": "4.2", "section_title": "创新点", "description": "学术创新与方法创新"}
+      ]
+    },
+    {
+      "chapter_id": "5",
+      "chapter_title": "研究进度安排",
+      "chapter_description": "按用户职业匹配的研究周期分阶段安排",
+      "research_mode": "no_search_summary",
+      "phase": 2,
+      "proposal_section_id": "schedule",
+      "min_word_ratio": 0.06,
+      "required_elements": ["时间节点", "阶段性成果"],
+      "subtasks": [
+        {"section_id": "5.1", "section_title": "时间节点", "description": "按 4 阶段划分"},
+        {"section_id": "5.2", "section_title": "阶段性成果", "description": "每阶段产出物"}
+      ]
+    }
+  ]
+}

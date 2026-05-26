@@ -1,0 +1,315 @@
+# Research Assistant Entity Schema
+# Version: 1.1.0
+# Scope:
+#   P0 第一批: reference
+#   第二批:    hypothesis, experiment
+# Format: YAML, 由 runtime/loader.py 读取
+# 下游工具:
+#   tools/citation_check.py  — 引用完整性校验
+#   tools/migrate_registry.py — Markdown registry → YAML 迁移
+#   tools/wiki_ops.py        — hypothesis / experiment 页面创建、校验、状态转移
+
+# ============================================================================
+# Entity: reference
+# ============================================================================
+# 参考文献登记条目，以 YAML 数组形式存储在 reference_registry.yaml 中
+# 路径: projects/{project_id}/sources/reference_registry.yaml
+reference:
+  description: "参考文献登记表条目（reference_registry.yaml 中的一条记录）"
+  file_name: "reference_registry.yaml"
+  location: "projects/{project_id}/sources/"
+  format: yaml_array
+
+  fields:
+    id:
+      type: integer
+      required: true
+      description: "引用编号，对应正文 <sup>[n]</sup> 的 n"
+
+    title:
+      type: string
+      required: true
+      description: "题名"
+
+    authors:
+      type: string
+      required: true
+      description: "作者或机构"
+
+    year:
+      type: string
+      required: true
+      pattern: "^[0-9]{4}$"
+      description: "年份（4 位数字）"
+
+    source_type:
+      type: string
+      required: true
+      enum:
+        - 论文
+        - 报告
+        - 官方文件
+        - 网页
+        - 书籍
+        - 学位论文
+        - 其他
+      description: "来源类型"
+
+    verified_status:
+      type: string
+      required: true
+      default: 待核验
+      enum:
+        - 已核验原文
+        - 搜索摘要线索
+        - 待核验
+      description: "核验状态"
+
+    url:
+      type: string
+      required: false
+      description: "链接地址"
+
+    doi:
+      type: string
+      required: false
+      description: "DOI"
+
+    venue:
+      type: string
+      required: false
+      description: "期刊 / 会议 / 出版社"
+
+    cited_in:
+      type: list_str
+      required: false
+      description: "被引用位置（如 ['第3章第2段', '摘要']）"
+
+
+# ============================================================================
+# Entity: hypothesis
+# ============================================================================
+# 研究假设页面，每个假设独立 markdown 文件，frontmatter 受 schema 约束
+# 路径: projects/{project_id}/drafts/hypothesis_*.md
+# 命名: hypothesis_001.md / hypothesis_002.md ...
+#
+# 状态机说明：
+#   - 初始：待验证
+#   - 终态：支持 / 不支持 / 已放弃（不能再回到中间状态）
+#   - "已放弃" 只允许从 待验证 / 部分支持 进入；
+#     "支持" 与 "不支持" 已经是确定结论，不允许再放弃
+hypothesis:
+  description: "研究假设页面（项目级中间产物）"
+  file_pattern: "hypothesis_*.md"
+  location: "projects/{project_id}/drafts/"
+  format: markdown_with_frontmatter
+
+  frontmatter:
+    type:
+      type: string
+      required: true
+      const: hypothesis
+      description: "页面类型标识，固定值"
+
+    hypothesis_id:
+      type: string
+      required: true
+      pattern: "^hypothesis_[0-9]{3}$"
+      description: "唯一标识符，格式：hypothesis_001"
+
+    status:
+      type: string
+      required: true
+      default: 待验证
+      enum:
+        - 待验证
+        - 部分支持
+        - 支持
+        - 不支持
+        - 已放弃
+      description: "假设验证状态"
+
+    research_question:
+      type: string
+      required: true
+      description: "研究问题（一句话概括）"
+
+    linked_project:
+      type: string
+      required: true
+      description: "所属 project_id"
+
+    created_at:
+      type: string
+      required: true
+      pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+      description: "创建时间，YYYY-MM-DD"
+
+    updated_at:
+      type: string
+      required: false
+      pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+      description: "最后更新时间，YYYY-MM-DD"
+
+    variables:
+      type: list_str
+      required: false
+      description: "涉及的变量"
+
+    research_method:
+      type: string
+      required: false
+      description: "验证方法（如：相关性分析、回归、案例研究）"
+
+    failure_reason:
+      type: string
+      required_when:
+        status: [不支持, 已放弃]
+      description: "失败/放弃原因，status=不支持或已放弃时必填"
+
+  lifecycle:
+    initial: 待验证
+    transitions:
+      待验证: [部分支持, 支持, 不支持, 已放弃]
+      部分支持: [支持, 不支持, 已放弃]
+      支持: []
+      不支持: []
+      已放弃: []
+
+  body_sections:
+    - 研究问题
+    - 假设内容
+    - 理论依据
+    - 已有证据
+    - 需要补充的资料或数据
+    - 验证计划
+    - 当前结论
+
+
+# ============================================================================
+# Entity: experiment
+# ============================================================================
+# 实验记录页面，与 hypothesis 一对多关联
+# 路径: projects/{project_id}/artifacts/experiment_*.md
+# 命名: experiment_001.md / experiment_002.md ...
+#
+# 设计说明：
+#   - status 与 outcome 分开：
+#     status 是流程状态（跑没跑完）
+#     outcome 是结论（支不支持假设）
+#   - status=completed 时，outcome 与 key_result 必填（条件必填）
+#   - status=failed   时，failure_reason 必填
+experiment:
+  description: "实验记录页面（项目级中间产物，由 spark-science-coder 写入）"
+  file_pattern: "experiment_*.md"
+  location: "projects/{project_id}/artifacts/"
+  format: markdown_with_frontmatter
+
+  frontmatter:
+    type:
+      type: string
+      required: true
+      const: experiment
+      description: "页面类型标识，固定值"
+
+    experiment_id:
+      type: string
+      required: true
+      pattern: "^experiment_[0-9]{3}$"
+      description: "唯一标识符，格式：experiment_001"
+
+    hypothesis_id:
+      type: string
+      required: true
+      pattern: "^hypothesis_[0-9]{3}$"
+      description: "关联的假设 ID"
+
+    status:
+      type: string
+      required: true
+      default: planned
+      enum:
+        - planned
+        - running
+        - completed
+        - failed
+      description: "流程状态（跑没跑完）"
+
+    analysis_type:
+      type: string
+      required: false
+      enum:
+        - correlation
+        - regression
+        - anova
+        - algorithm
+        - system
+        - other
+      description: "分析类型（数据分析/算法验证/系统实现）"
+
+    outcome:
+      type: string
+      required_when:
+        status: [completed]
+      enum:
+        - 支持假设
+        - 部分支持
+        - 不支持假设
+        - 无法判断
+      description: "结论（支不支持假设），status=completed 时必填"
+
+    key_result:
+      type: string
+      required_when:
+        status: [completed]
+      description: "一句话核心发现，status=completed 时必填"
+
+    failure_reason:
+      type: string
+      required_when:
+        status: [failed]
+      description: "失败原因，status=failed 时必填"
+
+    created_at:
+      type: string
+      required: true
+      pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+      description: "创建时间，YYYY-MM-DD"
+
+    updated_at:
+      type: string
+      required: false
+      pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+      description: "最后更新时间，YYYY-MM-DD（transition 时由工具自动维护）"
+
+    artifacts:
+      type: list_str
+      required: false
+      description: "产物路径列表（代码、数据、图表等）"
+
+  lifecycle:
+    initial: planned
+    transitions:
+      planned: [running, failed]
+      running: [completed, failed]
+      completed: []
+      failed: []
+
+  body_sections:
+    - 实验目的
+    - 数据与方法
+    - 主要结果
+    - 结论
+    - 产物
+
+
+# ============================================================================
+# 级联规则（不是 schema 的一部分，而是工具行为参考）
+# ============================================================================
+# experiment.status 转 completed 时，wiki_ops transition 应同时更新关联 hypothesis：
+#   outcome=支持假设  → hypothesis.status = 支持
+#   outcome=部分支持  → hypothesis.status = 部分支持
+#   outcome=不支持假设 → hypothesis.status = 不支持
+#   outcome=无法判断  → hypothesis.status 不变
+# 实现见 tools/wiki_ops.py 的 transition 命令。
+

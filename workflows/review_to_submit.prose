@@ -1,0 +1,303 @@
+# review_to_submit - 审稿到投稿工作流
+
+input project_id: "请输入项目ID（如 proj_001）"
+input draft_path: "请输入论文草稿路径（默认 drafts/paper_v1.md）"
+
+## 运行环境约束（最高优先级）
+
+RUNTIME_ENVIRONMENT_GATE_PROSE
+
+本工作流只能在 OpenClaw **主 session**（非 subagent）中执行。如果判断当前运行在 subagent 内（被 sessions_spawn 发起、无法再 spawn 下级子会话），必须立即停止并报告：
+> ❌ RUNTIME_DEPTH_ERROR：本工作流需要主 session 环境，禁止在 subagent 中执行。请在主 session 重新发起请求。
+禁止降级处理，禁止继续后续步骤。
+
+## 阶段 0：加载项目上下文和断点续跑
+
+session "读取项目进度和论文草稿"
+  role: spark-science-reviewer
+  prompt: |
+    1. 读取项目进度：
+       exec("python scripts/progress.py read --project={{ project_id }}")
+
+    2. 检查论文草稿是否存在：
+       - 如果不存在，提示用户先运行 /prose run workflows/research_to_draft.prose
+       - 如果存在，继续
+
+    3. 初始化或恢复审稿轮次：
+       解析步骤 1 返回的 JSON：
+       - 如果 context.review_round 不存在，说明是首次审稿：
+         exec("python scripts/progress.py write --project={{ project_id }} --stage=review_to_submit --substage=review --context='{\"review_round\": 1, \"max_review_rounds\": 3}' --status=in_progress")
+       - 如果 context.review_round 已存在，说明是续跑：
+         只更新 stage/substage，保留现有轮次不覆盖：
+         exec("python scripts/progress.py write --project={{ project_id }} --stage=review_to_submit --substage=review")
+
+let project_context = session "..."
+
+session "记录 prose workflow 启动状态"
+  role: spark-science-reviewer
+  context: project_context
+  prompt: |
+    在拿到经过用户确认的 project_id 后，记录本次 prose workflow 已启动。
+
+    执行：
+      - 如果 `project_id` 仍为空：停止当前流程，要求用户提供 project_id；不得继续。
+      - 如果 `project_id` 已确认：
+        exec("python scripts/progress.py mark-prose-started --project={{ project_id }} --prose-file=workflows/review_to_submit.prose")
+
+    读取 stdout：
+      - `PROSE_STARTED_OK` → 已在项目 `.progress.json` 写入 `workflow_run` 状态记录，继续阶段 1
+      - 其他结果或命令失败 → 停止并报告，禁止继续手动执行后续流程
+
+let prose_start_status = session "..."
+
+## 阶段 1：审稿
+
+session "审阅论文草稿，生成审稿意见"
+  role: spark-science-reviewer
+  context: prose_start_status
+  prompt: |
+    读取当前轮次的论文草稿：
+    - 第 1 轮：~/.research-assistant/projects/{{ project_id }}/drafts/paper_v1.md
+    - 第 2 轮：~/.research-assistant/projects/{{ project_id }}/drafts/paper_v2.md
+    - 第 3 轮：~/.research-assistant/projects/{{ project_id }}/drafts/paper_v3.md
+
+    从以下维度审稿：
+    1. 逻辑维度：论证链是否完整
+    2. 学术性维度：文献综述、研究方法、结果解读
+    3. 表达维度：语言清晰、术语一致
+    4. 格式维度：引用格式、图表编号
+
+    ### 生成审稿意见
+    写入 ~/.research-assistant/projects/{{ project_id }}/review/comments_r{{ review_round }}.md：
+    - 总体评价
+    - 必须修改（Major）
+    - 建议修改（Minor）
+    - 审稿结论：通过 / 打回修改
+
+    登记产物：
+    exec("python scripts/progress.py log_artifact --project={{ project_id }} --type=review_comments --path=~/.research-assistant/projects/{{ project_id }}/review/comments_r{{ review_round }}.md --label='第{{ review_round }}轮审稿意见' --stage=review_to_submit")
+
+let review_result = session "..."
+
+## 阶段 1.5：文本质量检测（AIGC 检测与降重候选生成）
+
+session "AIGC 检测与降重候选生成"
+  role: spark-science-text-optimizer
+  context: review_result
+  prompt: |
+    输入：
+    - 当前版本论文：~/.research-assistant/projects/{{ project_id }}/drafts/paper_v{{ review_round }}.md
+
+    说明：
+    - reviewer 只做逻辑/学术/表达/格式审查，不输出 AIGC 标注，也不提供 similar_text。
+    - 本 session 主动扫描论文，独立判断哪些段落需要降 AIGC 或降重。
+    - reduce_repetition 需要 similar_text（查重命中的相似来源）；若用户未提供查重报告，
+      本轮跳过 reduce_repetition，仅执行段落级 deaigc 扫描；用户后续提供查重数据后再补跑降重。
+
+    严格按 text-optimizer SKILL.md 流程执行（不得自己改写，违反时契约测试会拦截）：
+
+    1. 段落级 AIGC 预扫（主路径，不依赖 file_url）：
+       逐段读取论文正文，对每个疑似 AI 风险段落，通过环境变量传入内容
+       （禁止直接内联进 shell 命令，防注入）：
+         export SDK_CONTENT="<段落内容>"
+         export SDK_REQUEST_ID="deaigc_{{ project_id }}_r{{ review_round }}_p<段号>"
+         python scripts/cloud_sdk.py deaigc \
+           --content "$SDK_CONTENT" \
+           --request-id "$SDK_REQUEST_ID"
+       产物：artifacts/deaigc_candidates/paragraph_r<n>.md
+
+    2. 文档级 AIGC 检测（可选，仅当用户已上传论文并获得公网 file_url 时执行）：
+         python scripts/cloud_sdk.py detect_aigc \
+           --file-url "<paper 上传后的公网 URL>" \
+           --file-name "paper_v{{ review_round }}.md" \
+           --file-type-hint "TXT" \
+           --request-id "detect_aigc_{{ project_id }}_r{{ review_round }}"
+       产物：review/aigc_report_r{{ review_round }}.md
+       若返回 PAPER_CAPABILITY_FAILED：按 text-optimizer 错误路由"二类：可重试，最多 3 次"做指数退避；
+       仍失败则跳过文档级检测，已完成的段落级结果仍有效。
+
+    3. 降重候选（仅当用户提供了查重报告，存在 similar_text 时执行）：
+       对每个 (paper_part, similar_text) 对，通过环境变量传入：
+         export SDK_PAPER_PART="<待降重段>"
+         export SDK_SIMILAR_TEXT="<查重命中的相似来源>"
+         export SDK_REQUEST_ID="dedup_{{ project_id }}_r{{ review_round }}_p<段号>"
+         python scripts/cloud_sdk.py reduce_repetition \
+           --paper-part "$SDK_PAPER_PART" \
+           --similar-text "$SDK_SIMILAR_TEXT" \
+           --request-id "$SDK_REQUEST_ID"
+       产物：artifacts/dedup_candidates/candidate_r<n>.md
+
+    4. 登记产物到 progress.json（每条独立登记，不要合并）：
+       若生成了 AIGC 检测报告：
+         exec("python scripts/progress.py log_artifact --project={{ project_id }} \
+           --type=aigc_report \
+           --path=~/.research-assistant/projects/{{ project_id }}/review/aigc_report_r{{ review_round }}.md \
+           --label='第{{ review_round }}轮 AIGC 检测报告' \
+           --stage=review_to_submit")
+       每条 deaigc_candidate 单独登记（--type=deaigc_candidate）。
+       每条 dedup_candidate 单独登记（--type=dedup_candidate）。
+
+    5. 契约校验（强制）：所有产物必须含 session_id：
+       exec("python scripts/validate_text_optimizer_artifacts.py ~/.research-assistant/projects/{{ project_id }}")
+       若返回非 0，说明有产物未真正调 SDK（Skill 擅自虚构），流程必须终止，
+       输出"契约违规，请检查 text-optimizer 执行日志"并阻断后续阶段。
+
+    6. 短回复收尾：
+       列出所有候选文件完整路径 + 每条的 session_id。
+       明确告知 researcher："候选已生成，等待用户确认后由 researcher 整合进 paper_v{{ review_round + 1 }}.md"。
+       本 session 不负责改正文，不要越权。
+
+let text_optimizer_result = session "..."
+
+## 阶段 2：修改（循环，最多 3 轮）
+
+loop until **paper approved or max rounds reached** (max: 3):
+  # 读取当前轮次
+  session "读取审稿轮次"
+    prompt: |
+      从 progress.json 读取当前轮次：
+      exec("python scripts/progress.py read --project={{ project_id }}")
+      解析 context.review_round 字段
+
+  let current_round = session "报告当前轮次数字"
+
+  # 检查是否达到最大轮次
+  if **current_round > 3**:
+    session "达到最大轮次，询问用户"
+      prompt: |
+        已达到最大审稿轮次（3 轮），询问用户：
+        1. 接受当前版本进入投稿准备
+        2. 手动修改后重新提交
+        3. 调整审稿标准后重新审稿
+    break
+
+  # 检查审稿结果
+  if **review_result is approved**:
+    session "审稿通过，进入投稿准备"
+      prompt: |
+        审稿通过，跳出循环，进入阶段 3
+    break
+
+  # 执行修改
+  if **review_result is rejected**:
+    session "修改论文"
+      role: spark-science-researcher
+      context: review_result
+      prompt: |
+        读取审稿意见：
+        read("~/.research-assistant/projects/{{ project_id }}/review/comments_r{{ current_round }}.md")
+
+        分类处理：
+        ### 内容问题
+        - 补充论证、调整逻辑、增删段落
+        - 补充文献、修改方法描述
+
+        ### AIGC/重复性问题处理（完整协议见 spark-science-researcher/SKILL.md 第 9.1 节）
+
+        前提：阶段 1.5 已生成候选产物，落在：
+          - review/aigc_report_r{{ current_round }}.md
+          - artifacts/deaigc_candidates/paragraph_r*.md
+          - artifacts/deaigc_candidates/candidate_r*.*  （整篇候选）
+          - artifacts/dedup_candidates/candidate_r*.md
+
+        若候选目录为空（阶段 1.5 未检测到风险段落），跳过本块，直接进入格式问题处理。
+
+        Step 1：强制校验候选
+          逐条读取候选文件，确认包含 session_id（32 位 hex）。
+          若不含 session_id → 拒绝整合，上报"契约违规，候选非 SDK 真实产物"，流程终止。
+
+        Step 2：逐条向用户展示三段对照
+          原文段落（来自 paper_v{{ current_round }}.md 第 X 章第 Y 段）：<原文>
+          SDK 候选段落（session_id: <hex>）：<候选内容>
+          等用户明确确认，不得批量自动应用。
+
+        Step 3：整合到 paper_v{{ current_round + 1 }}.md
+          按章节编号+段落序号定位原段，用候选段落替换原文。
+          必须保留原 <sup>[n]</sup> 引用角标；候选丢失引用时人工补回。
+          必须保持前后段论证链一致；候选改动过大时调整衔接句。
+
+        Step 4：追加修订日志
+          在 review/comments_r{{ current_round }}.md 末尾追加"## AIGC/重复性修订记录"：
+          - 应用的候选文件路径 + session_id
+          - 整合到哪一章哪一段
+          - 是否保留引用、是否调整衔接句
+
+        Step 5：更新进度并登记新版本
+          exec("python scripts/progress.py write --project={{ project_id }} \
+            --stage=review_to_submit --substage=text_optimizer_integration --status=done")
+          exec("python scripts/progress.py log_artifact --project={{ project_id }} \
+            --type=draft \
+            --path=~/.research-assistant/projects/{{ project_id }}/drafts/paper_v{{ current_round + 1 }}.md \
+            --label='第{{ current_round + 1 }}版论文（含 AIGC/重复性整合）' \
+            --stage=review_to_submit")
+
+        ### 格式问题
+        - 调整引用格式、图表编号
+        - 重新运行格式后处理脚本
+
+        生成新版本：
+        - 写入 ~/.research-assistant/projects/{{ project_id }}/drafts/paper_v{{ current_round + 1 }}.md
+        - 不覆盖旧版本，便于回滚
+
+        更新进度（递增轮次）：
+        exec("python scripts/progress.py write --project={{ project_id }} --stage=review_to_submit --substage=revise --context='{\"review_round\": {{ current_round + 1 }}}'")
+
+        说明：paper_v{{ current_round + 1 }}.md 已在 AIGC/重复性整合 Step 5 中登记。
+        若本轮无 AIGC/重复性修改（候选目录为空），在此补登记：
+        exec("python scripts/progress.py log_artifact --project={{ project_id }} --type=draft --path=~/.research-assistant/projects/{{ project_id }}/drafts/paper_v{{ current_round + 1 }}.md --label='第{{ current_round + 1 }}版论文' --stage=review_to_submit")
+
+    # 修改完成后，重新审稿并更新 review_result
+    let review_result = session "重新审稿"
+      role: spark-science-reviewer
+      prompt: |
+        读取新版本论文：
+        read("~/.research-assistant/projects/{{ project_id }}/drafts/paper_v{{ current_round + 1 }}.md")
+
+        重新执行审稿流程（同阶段 1）
+
+        生成新一轮审稿意见：
+        write("~/.research-assistant/projects/{{ project_id }}/review/comments_r{{ current_round + 1 }}.md", ...)
+
+        登记产物：
+        exec("python scripts/progress.py log_artifact --project={{ project_id }} --type=review_comments --path=~/.research-assistant/projects/{{ project_id }}/review/comments_r{{ current_round + 1 }}.md --label='第{{ current_round + 1 }}轮审稿意见' --stage=review_to_submit")
+
+        输出审稿结论：通过 / 打回修改
+
+## 阶段 3：投稿准备
+
+session "生成投稿材料"
+  role: spark-science-researcher
+  prompt: |
+    审稿通过后，生成投稿材料：
+
+    1. 确定最终版本：
+       - 复制最新版本到 ~/.research-assistant/projects/{{ project_id }}/drafts/final.md
+       - 这是最终投稿版本
+
+    2. 生成封面信（Cover Letter）：
+       - 写入 ~/.research-assistant/projects/{{ project_id }}/drafts/cover_letter.md
+       - 包含：研究亮点、创新点、适合期刊的理由
+
+    3. 生成作者声明：
+       - 写入 ~/.research-assistant/projects/{{ project_id }}/drafts/author_statement.md
+       - 包含：原创性声明、利益冲突声明、作者贡献
+
+    4. 生成投稿邮件模板：
+       - 写入 ~/.research-assistant/projects/{{ project_id }}/drafts/submission_email.txt
+       - 包含：收件人、主题、正文、附件列表
+
+    5. 更新进度：
+       exec("python scripts/progress.py write --project={{ project_id }} --stage=review_to_submit --status=done")
+
+    6. 登记产物：
+       exec("python scripts/progress.py log_artifact --project={{ project_id }} --type=final_paper --path=~/.research-assistant/projects/{{ project_id }}/drafts/final.md --label='最终版论文' --stage=review_to_submit")
+       exec("python scripts/progress.py log_artifact --project={{ project_id }} --type=cover_letter --path=~/.research-assistant/projects/{{ project_id }}/drafts/cover_letter.md --label='封面信' --stage=review_to_submit")
+       exec("python scripts/progress.py log_artifact --project={{ project_id }} --type=author_statement --path=~/.research-assistant/projects/{{ project_id }}/drafts/author_statement.md --label='作者声明' --stage=review_to_submit")
+
+## 输出
+- 最终版论文：~/.research-assistant/projects/{{ project_id }}/drafts/final.md
+- 封面信：~/.research-assistant/projects/{{ project_id }}/drafts/cover_letter.md
+- 作者声明：~/.research-assistant/projects/{{ project_id }}/drafts/author_statement.md
+- 投稿邮件模板：~/.research-assistant/projects/{{ project_id }}/drafts/submission_email.txt
+- 审稿意见历史：~/.research-assistant/projects/{{ project_id }}/review/comments_r1.md, comments_r2.md, ...
+- 论文版本历史：~/.research-assistant/projects/{{ project_id }}/drafts/paper_v1.md, paper_v2.md, paper_v3.md

@@ -1,0 +1,141 @@
+# field_mapping.yaml
+#
+# 用途：声明列名归属，让 migrate_registry.py 知道
+#       一份 Markdown 表格里哪些列要进 reference_registry.yaml，哪些列直接跳过。
+#
+# 来源：A.3 迁移前置调研报告
+#       (paper_skills/docs/A3_migration_survey_report.md)
+#
+# 维护原则：
+#   - 遇到新列名变体，追加到 registry_fields 对应 target 下
+#   - evidence_only_fields 是黑名单，匹配到就跳过，不进 registry
+#   - 脚本遇到既不在 registry_fields 也不在 evidence_only_fields 的列，
+#     按 unknown_field_<原列名> 处理并打印警告（人工后续修正）
+
+# ----------------------------------------------------------------------------
+# 1) registry_fields: 需要迁移到 reference_registry.yaml 的列
+#    每条 source 是 Markdown 表头原始字符串，target 是 reference schema 字段名
+# ----------------------------------------------------------------------------
+registry_fields:
+  # id
+  - source: "序号"
+    target: id
+  - source: "编号"
+    target: id
+  - source: "citation_id"
+    target: id
+  - source: "id"
+    target: id
+  - source: "ID"
+    target: id
+
+  # title
+  - source: "题名"
+    target: title
+  - source: "资料标题"
+    target: title
+  - source: "标题"
+    target: title
+  - source: "title"
+    target: title
+  - source: "Title"
+    target: title
+
+  # authors
+  - source: "作者"
+    target: authors
+  - source: "作者或机构"
+    target: authors
+  - source: "作者/机构"
+    target: authors
+  - source: "authors"
+    target: authors
+  - source: "Authors"
+    target: authors
+
+  # year
+  - source: "年份"
+    target: year
+  - source: "year"
+    target: year
+  - source: "Year"
+    target: year
+  - source: "year/date"
+    target: year
+
+  # source_type
+  - source: "来源类型"
+    target: source_type
+  - source: "资料类型"
+    target: source_type
+  - source: "source_type"
+    target: source_type
+
+  # verified_status
+  - source: "核验状态"
+    target: verified_status
+  - source: "来源状态"
+    target: verified_status
+  - source: "verified_status"
+    target: verified_status
+
+  # url
+  - source: "链接"
+    target: url
+  - source: "URL"
+    target: url
+  - source: "url"
+    target: url
+  - source: "链接地址"
+    target: url
+
+  # doi
+  - source: "DOI"
+    target: doi
+  - source: "doi"
+    target: doi
+
+  # venue
+  - source: "期刊/会议"
+    target: venue
+  - source: "期刊"
+    target: venue
+  - source: "会议"
+    target: venue
+  - source: "出版社"
+    target: venue
+  - source: "venue"
+    target: venue
+  - source: "publisher"
+    target: venue
+
+  # cited_in
+  - source: "引用位置"
+    target: cited_in
+  - source: "被引用位置"
+    target: cited_in
+  - source: "cited_in"
+    target: cited_in
+
+# ----------------------------------------------------------------------------
+# 2) evidence_only_fields: evidence_table 专用、不迁移到 registry 的列
+# ----------------------------------------------------------------------------
+evidence_only_fields:
+  - "round_id"
+  - "subagent_label"
+  - "search_no"
+  - "query"
+  - "key_fact"
+  - "supports_or_refutes"
+  - "gap_tags"
+  - "搜索摘要"
+  - "搜索轮次"
+  - "证据摘要"
+  - "关键数据"
+  - "置信度"
+  - "sub_agent标签"
+
+# ----------------------------------------------------------------------------
+# 3) shared_fields: 占位备用。当前无场景需要"两边都保留但列名不同"
+# ----------------------------------------------------------------------------
+shared_fields: []

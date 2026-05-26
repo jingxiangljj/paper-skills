@@ -1,0 +1,93 @@
+# Figure Block Schema
+# Version: 1.0.0
+# Used by: scripts/validate_figures.py
+# Validates: figure blocks in paper drafts (paper_v*.md)
+#
+# 上下文：CDN 域名白名单不在本文件硬编码，从 runtime/config/cdn_allowlist.yaml 读取
+# 三种 chart_type 对应 draw_chart 云端能力：AntV / PlantUML / Infographic（大小写敏感）
+
+figure_block:
+  description: "论文正文中的图表块（统计图/流程图/信息图通用）"
+
+  # 图块的 Markdown 模式：
+  #   ![alt 文本](https://...image_url)
+  #   **图 X-Y 标题**
+  # 注意：写入侧（chapter-writer / 合稿）必须使用 artifacts/charts/ 前缀；
+  #       老格式 charts/ 在 validate_figures.py / clean_paper_images.py 中仍兼容（向后兼容回归 fixture 用）。
+  regex_pattern: |
+    !\[([^\]]*)\]\((https?://[^\)]+|artifacts/charts/[^\)]+)\)\s*\n\s*\*\*图\s+(\d+)-(\d+)\s+([^\*]+)\*\*
+
+  fields:
+    - name: image_alt
+      type: string
+      description: "Markdown alt 文本，允许为空但必须存在"
+      required: true
+
+    - name: image_url
+      type: string
+      pattern: "^(https?://|artifacts/charts/)"
+      description: "必须是 draw_chart 返回的真实 URL，或 download_charts.py 落盘后的本地相对路径 artifacts/charts/xxx（相对项目根）；严禁虚构。注意：老格式 charts/ 在 validator 中仍接受，但新写入必须用 artifacts/charts/。"
+      required: true
+      runtime_check:
+        - "外部 URL 域名必须在白名单内（白名单在 runtime/config/cdn_allowlist.yaml）"
+        - "本地路径必须以 artifacts/charts/ 开头（相对项目根 ~/.research-assistant/projects/{id}/）"
+        - "HTTP HEAD 可访问（200 / 301 / 302）—— 仅在 --check-url-live 显式开启时执行；本地路径走 os.path.exists"
+
+    - name: chapter_num
+      type: integer
+      description: "图编号的章号部分（如 3-1 里的 3）"
+      required: true
+
+    - name: seq_num
+      type: integer
+      description: "图编号的序号部分（如 3-1 里的 1）"
+      required: true
+
+    - name: caption
+      type: string
+      min_length: 2
+      description: "图标题文本"
+      required: true
+
+  position_rules:
+    - "图注（**图 x-y 标题**）必须置于图形下方"
+    - "图注必须独占一行"
+    - "图和图注之间不得有其他内容"
+
+  format_rules:
+    - "禁止使用 HTML <img> 标签（必须用 Markdown ![](url) 语法）"
+    - "alt 文本可空，但 ![]() 中括号必须存在"
+
+  numbering_rules:
+    - "chapter_num 必须与所在章的 chapter_id 一致"
+    - "同一章内 seq_num 必须从 1 开始连续递增"
+    - "删除假图片后必须自动重编号（由 clean_paper_images.py 处理）"
+
+  url_rules:
+    - "image_url 必须是真实可访问的：要么是 CDN 白名单上的 https URL，要么是 artifacts/charts/ 开头的本地相对路径（相对项目根）"
+    - "禁止占位符 URL（如 placeholder.png、example.com、TODO 等）"
+    - "禁止虚构 URL（即未经 draw_chart 实际返回的 URL）"
+    - "向后兼容说明：老格式 charts/ 前缀（相对论文父目录）在 validator / cleaner 中仍接受，但所有新写入必须使用 artifacts/charts/"
+
+# CDN 白名单加载约定
+cdn_allowlist:
+  config_path: "runtime/config/cdn_allowlist.yaml"
+  config_key: "allowed_domains"
+  description: "外部 image_url 的域名白名单。验证时读取此配置，避免硬编码 CDN 域名"
+
+# 支持的 chart_type（来自 draw_chart 云端能力）
+supported_chart_types:
+  - name: AntV
+    description: "统计图（折线图、柱状图、雷达图、热力图）"
+    output_format: "JPEG"
+    timeout_seconds: 180
+
+  - name: PlantUML
+    description: "流程图（流程图、时序图、类图）"
+    output_format: "SVG"
+    timeout_seconds: 30
+
+  - name: Infographic
+    description: "信息图（架构图、关系图、SWOT）"
+    output_format: "PNG"
+    timeout_seconds: 30

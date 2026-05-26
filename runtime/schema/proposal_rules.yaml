@@ -1,0 +1,298 @@
+# 开题报告专用规则
+proposal:
+  description: "开题报告结构与内容约束规则"
+
+  chapter_proportion_rules:
+    literature_review_keywords: ["研究现状", "文献综述", "国内外研究"]
+    research_method_keywords: ["研究内容", "研究方法", "技术路线"]
+    combined_min_ratio: 0.55
+
+  # 按用户职业设置不同的默认研究周期（v2 新增）
+  research_period_defaults:
+    undergraduate: 4   # 本科毕业论文 4 个月
+    master: 12         # 硕士研究生 12 个月
+    phd: 18            # 博士研究生 18 个月
+    default: 6         # 缺省值
+  research_period_months: 6  # 兼容旧字段，等同 default
+
+  # 必需元素的同义词识别（v2 新增）
+  # validate_proposal.py 检测某个 required_element 时，需匹配 keyword 或任一 synonyms
+  standard_sections:
+    - id: "background"
+      keywords: ["选题背景", "研究背景", "研究意义"]
+      required_elements:
+        - keyword: "政策或行业背景"
+          synonyms: ["政策背景", "行业背景", "发展背景", "时代背景", "国家战略", "产业现状"]
+        - keyword: "理论意义"
+          synonyms: ["学术价值", "理论贡献", "学术意义", "理论价值"]
+        - keyword: "实践意义"
+          synonyms: ["应用价值", "实际意义", "现实意义", "实用价值", "工程价值"]
+      min_word_ratio: 0.10
+    - id: "literature"
+      keywords: ["研究现状", "文献综述", "国内外研究"]
+      required_elements:
+        - keyword: "国外研究"
+          synonyms: ["国外研究现状", "国外学者", "国外文献", "境外研究", "海外研究"]
+        - keyword: "国内研究"
+          synonyms: ["国内研究现状", "国内学者", "国内文献", "本土研究"]
+        - keyword: "研究述评或不足"
+          synonyms: ["研究评述", "现有研究不足", "研究局限", "研究缺口", "研究空白", "研究述评"]
+      min_word_ratio: 0.28
+    - id: "method"
+      keywords: ["研究内容", "研究方法", "技术路线"]
+      required_elements:
+        - keyword: "研究目标"
+          synonyms: ["研究目的", "研究宗旨", "总体目标", "具体目标"]
+        - keyword: "研究内容"
+          synonyms: ["主要内容", "研究任务", "研究对象"]
+        - keyword: "研究方法"
+          synonyms: ["研究方法论", "技术路线", "实施方案", "研究路径", "方法论"]
+      min_word_ratio: 0.22
+    - id: "outcomes"
+      keywords: ["预期成果", "创新点", "可行性"]
+      required_elements:
+        - keyword: "预期成果"
+          synonyms: ["预期产出", "研究成果", "预期效果", "预期目标"]
+        - keyword: "创新点"
+          synonyms: ["创新之处", "研究创新", "创新性", "学术贡献", "突破点"]
+      min_word_ratio: 0.10
+    - id: "schedule"
+      keywords: ["进度安排", "研究计划", "时间安排"]
+      required_elements:
+        - keyword: "时间节点"
+          synonyms: ["时间表", "时间规划", "进度计划", "阶段时间"]
+        - keyword: "阶段性成果"
+          synonyms: ["阶段成果", "阶段产出", "里程碑", "阶段目标"]
+      min_word_ratio: 0.06
+
+  discipline_variants:
+    # v4 强化：增加 match_keywords，主控按关键词匹配优先；无法匹配时才让 LLM 判断
+    engineering:
+      match_keywords: ["计算机", "工程", "机械", "电子", "通信", "自动化", "软件", "算法",
+                       "深度学习", "人工智能", "AI", "网络", "数据科学"]
+      emphasis: "具体技术或算法名称（如 GPU、MPI、深度学习、CNN、Transformer 等）"
+      method_style: "实验验证型"
+    social_science:
+      match_keywords: ["管理", "经济", "金融", "教育", "心理", "社会学", "公共政策",
+                       "营销", "人力资源", "组织行为"]
+      emphasis: "理论模型、问卷调查、实证分析、回归分析等"
+      method_style: "调查研究型"
+    humanities:
+      match_keywords: ["文学", "历史", "哲学", "艺术", "语言学", "文化", "新闻传播",
+                       "考古", "宗教"]
+      emphasis: "文献分析、案例研究、比较研究、话语分析等"
+      method_style: "文献研究型"
+    medical:
+      match_keywords: ["医学", "临床", "护理", "公共卫生", "药学", "中医", "口腔",
+                       "影像", "病理", "流行病学"]
+      emphasis: "临床试验、队列研究、Meta分析等"
+      method_style: "临床研究型"
+    # 主控判断逻辑：先按 match_keywords 命中（任一关键词出现在研究主题或专业字段即命中），
+    # 多类命中时按命中关键词数量取最高；全部未命中时让 LLM 判断并要求输出选择理由
+
+  # 预期成果结构按用户职业差异化（v2 强化）
+  expected_outcomes_structure:
+    undergraduate:
+      - "完成 XX 字的毕业论文，确保查重率符合学校要求并通过答辩"
+      - "通过研究深化对核心领域的理解，掌握具体技术原理和应用优势"
+      - "提升相关专业能力，掌握关键技术方法的实践应用"
+      - "（可选）说明研究成果的实际应用价值"
+    master:
+      - "完成 XX 字的硕士学位论文，达到硕士学位授予要求"
+      - "在 {核心问题} 上取得理论或方法层面的实质性进展"
+      - "形成可发表为 CSSCI/CSCD/SCI 论文的研究成果"
+      - "（可选）成果可应用于 {行业/领域} 的实际场景"
+    phd:
+      - "完成 XX 字的博士学位论文，形成系统、完整、有创新性的研究成果"
+      - "在 {研究领域} 提出原创性理论框架或方法体系"
+      - "形成可发表为高水平期刊（SCI/SSCI 一区或顶级会议）的核心成果 N 篇"
+      - "建立可推广到相关研究领域的方法论或开源工具"
+    default:
+      - "完成 XX 字的毕业论文/研究报告，确保查重率符合要求"
+      - "通过研究深化对核心领域的理解，特别是具体技术原理和应用优势"
+      - "提升相关专业能力，掌握关键技术方法的实践应用"
+      - "（可选）说明研究成果的实际应用价值"
+
+  # 引用密度下限（v2 新增）
+  citation_density_rules:
+    min_citations_per_500_chars:
+      background: 1
+      literature: 2
+      method: 0.5
+    severity: warning   # 低于密度仅 WARN，不阻塞合稿
+
+  # 禁止出现的章节（v2 新增）
+  forbidden_chapters_in_outline:
+    - keyword: "参考文献"
+      reason: "参考文献由 format_references.py 从 reference_registry.yaml 统一生成，禁止作为正文章节"
+    - keyword: "致谢"
+      reason: "致谢不属于开题报告内容"
+    - keyword: "附录"
+      reason: "附录不属于开题报告主体，如确需附录请放在合稿后由用户单独添加"
+
+  # 用户自定义章节到标准开题报告板块的映射（v3 新增，建议 4 - P0）
+  # 解决"用户自定义章节优先"和"必需元素校验"的标题不匹配冲突
+  section_mapping:
+    allow_custom_mapping: true
+    mapping_required_when_custom_outline: true
+    # 当用户大纲与缺省模板章节标题不一致时，必须在 outline.json 顶层增加 proposal_section_map 字段
+    # 示例：学校模板用"课题研究基础"代替"国内外研究现状"
+    # outline.json 中应有：
+    #   "proposal_section_map": {
+    #     "background":  ["1"],
+    #     "literature":  ["2", "3"],
+    #     "method":      ["4"],
+    #     "outcomes":    ["5"],
+    #     "schedule":    ["6"]
+    #   }
+    # validate_proposal.py 优先用此映射定位章节，再做必需元素和比例检测
+    map_keys: ["background", "literature", "method", "outcomes", "schedule"]
+
+    # outline_ops.py 对 proposal_section_map 的校验边界条件（v5 新增，P0-1）
+    validation_rules:
+      all_5_keys_required: true          # 5 个 map_key 必须全部存在，缺任何一个报 E_INCOMPLETE_SECTION_MAP
+      empty_list_allowed: false          # 每个 key 对应的 chapter_id 列表不得为空（至少 1 个 chapter_id）
+      chapter_id_must_exist: true        # 列表中的每个 chapter_id 必须能在 outline.chapters 中找到对应章节
+      duplicate_chapter_id_allowed: true # 同一个 chapter_id 可以出现在多个 key 中（如一章同时覆盖 background + literature）
+      unmapped_chapter_allowed: true     # outline.chapters 中可以有未被映射的章节（如"致谢"被 forbidden 拦截前的过渡态）
+    error_codes:
+      missing_key: "E_INCOMPLETE_SECTION_MAP"     # 5 个 key 不全
+      empty_chapter_list: "E_EMPTY_SECTION_MAP"   # 某 key 对应空列表
+      invalid_chapter_id: "E_INVALID_MAP_REF"     # chapter_id 在 outline.chapters 中不存在
+
+  # 标题归一化规则（v3 新增，建议 7）
+  # validate_proposal.py 比对正文 ## 标题与 outline chapter_id/chapter_title 时使用
+  title_normalization:
+    strip_chapter_prefix: ["第一章", "第二章", "第三章", "第四章", "第五章", "第六章",
+                            "第七章", "第八章", "第九章", "第十章"]
+    # v6 补充：章节分隔符中"章节 N"格式（如"### 章节 2"）通过 strip_section_word 先剥离"章节"字，再由 strip_number_prefix_pattern 处理数字
+    strip_section_word: true     # 剥离行首"章节"二字（如"章节 2" → "2"），使数字编号规则可继续生效
+    strip_number_prefix_pattern: "^[0-9]+[\\.、\\s]"
+    strip_punctuation: true
+    strip_whitespace: true
+    # 文档标题（一级标题，仅一行）不参与 E_EXTRA_CHAPTER 判断
+    ignore_h1_document_title: true
+
+  # 项目化风格检测（v3 新增，建议 6）
+  # 开题报告不是项目立项报告，正文出现项目化措辞发 WARN
+  project_report_forbidden_phrases:
+    severity: warning   # W_PROJECT_REPORT_STYLE
+    phrases:
+      - "项目落地"
+      - "项目上线"
+      - "商业化推广"
+      - "投资回报"
+      - "ROI"
+      - "产品上线"
+      - "市场份额"
+      - "盈利模式"
+      - "客户获取成本"
+      - "用户增长"
+      - "GMV"
+      - "DAU"
+      - "MAU"
+
+  # v0_13 引用格式迁移边界（v3 新增，建议 10）
+  # 仅迁移规则，不迁移 (ID: xxx) 格式
+  citation_migration_rules:
+    enforced_principles:
+      - "引用必须真实存在，禁止虚构文献"
+      - "理论引用必须绑定原始文献，不得仅引用二手转述"
+      - "非学术来源（CCTV、新闻网站、商业机构网页）不得作为理论依据"
+    rejected_legacy_formats:
+      - "(ID: xxx)"            # v0_13 内部格式，paper_skills 已用 <sup>[n]</sup>
+      - "[[paper_id]]"          # 旧格式
+      - "[Rn]"                  # 旧格式
+      - "<sup>[Rn]</sup>"       # 旧格式
+    canonical_format: "<sup>[n]</sup>"  # n 必须对应 reference_registry.yaml 全局 id
+
+  # 开题报告专用资料调研产物（v3 新增，建议 5）
+  proposal_artifacts:
+    base_dir: "artifacts/proposal/"
+    files:
+      - path: "proposal_search.md"
+        purpose: "开题报告专用资料调研记录，对应 v0_13 的 *_search.md"
+        produced_by: "researcher 主控（在生成大纲前的资料调研阶段）"
+      - path: "proposal_feasibility_report.md"
+        purpose: "开题可行性评估，回答 4 个问题：文献是否充足 / 方法是否有先例 / 数据是否可获得 / 周期是否现实 / 预期成果是否符合用户身份"
+        produced_by: "researcher 主控（预研阶段结束时）"
+      - path: "proposal_reference_candidates.yaml"
+        purpose: "候选参考文献，合稿前由 merge_references.py 合入 sources/reference_registry.yaml"
+        produced_by: "researcher 主控（在调研阶段累积）"
+
+  # progress.json 用户职业字段约定（v4 新增，P0-2；v5 强化为用户确认字段）
+  # 问题本质：LLM 从 requirement_analysis.md 提取 user_role 不可靠（可能误判"硕士在读"为 phd）
+  # 解法：将 user_role 作为"用户确认字段"，类似 paper_type 的确认流程
+  progress_user_role_field:
+    field_name: "user_role"
+    location: ".progress.json::user_role"
+    enum: ["undergraduate", "master", "phd", "default"]
+    # v5 修正：写入流程改为"主控推断 → 用户确认 → 写入"三步
+    write_flow:
+      step_1: "主控 researcher 在 project_init 阶段，根据用户输入（对话、requirement_analysis.md）推断 user_role"
+      step_2: "主控向用户确认：'检测到您的身份为 {推断结果}，是否正确？'（类似 paper_type 确认）"
+      step_3: "用户确认后，调用 progress.py write --project={pid} --stage=research_to_draft --substage=project_init --user-role={confirmed_role}"
+      fallback: "用户拒绝确认或跳过时，写入 'default'，后续校验按 default 层次执行"
+    written_by: "scripts/progress.py write --project={pid} --stage=research_to_draft --substage=project_init --user-role={role}"
+    read_by: "validate_proposal.py 通过 --user-role 显式接收；prose 从 .progress.json 读取后传入"
+    correction_mechanism: "用户可随时通过对话修正 user_role，主控重新调用 progress.py write 覆盖"
+
+  # chapter_task_plan 注入字段验证（v4 新增，P0-3；v5 强化格式规范 P1-3）
+  # 防止 chapter_task_plan 生成时漏注入开题报告专用字段（参考 Bug #2 教训）
+  chapter_task_plan_required_fields:
+    when: "paper_type=开题报告"
+    per_chapter_required_fields:
+      - "proposal_section_id"
+      - "proposal_section_type"
+      - "required_elements"
+      - "proportion_target"
+      - "citation_density_target"
+      - "student_level"
+      - "research_period_months"
+      - "forbidden_headings"
+      - "discipline_emphasis"
+    validate_by: "validate_proposal.py --check-task-plan"
+    error_code: "E_TASK_PLAN_FIELD_MISSING"
+    blocking: true   # 任意章节缺字段都阻塞合稿
+
+    # v5 新增：chapter_task_plan.md 中开题报告专用字段的结构化格式规范（P1-3）
+    # 问题：如果 task_plan 是自由格式 Markdown，validate_proposal.py 无法可靠解析
+    # 解法：每章的开题报告专用字段必须以 YAML frontmatter 块形式嵌入
+    format_specification:
+      chapter_delimiter: "### Chapter {chapter_id}"   # 每章以此标题开头
+      # 允许的变体（归一化后匹配，按 title_normalization 规则处理）：
+      #   "### 章节 1"  → strip_section_word 剥离"章节" → "1" → 按 chapter_id 匹配
+      #   "### 第一章"  → strip_chapter_prefix 剥离"第一章" → "" → 按位置顺序匹配
+      #   "### Chapter 1" → 数字提取 → "1" → 按 chapter_id 匹配
+      #   "### chapter_1" → 直接按 chapter_id="1" 匹配
+      # v6 新增：strip_section_word=true 必须在 strip_number_prefix_pattern 之前执行
+      field_block_format: "yaml_fenced"  # 字段以 ```yaml ... ``` 代码块形式嵌入
+      # 示例：
+      #   ### Chapter 2
+      #
+      #   国内外研究现状章节的写作任务...
+      #
+      #   ```yaml
+      #   proposal_section_id: literature
+      #   proposal_section_type: literature
+      #   required_elements:
+      #     - keyword: "国外研究"
+      #       synonyms: ["国外研究现状", "国外学者"]
+      #     - keyword: "国内研究"
+      #       synonyms: ["国内研究现状", "国内学者"]
+      #     - keyword: "研究述评或不足"
+      #       synonyms: ["研究评述", "现有研究不足"]
+      #   proportion_target: 0.28
+      #   citation_density_target: 2
+      #   student_level: undergraduate
+      #   research_period_months: 4
+      #   forbidden_headings: ["参考文献", "致谢", "附录"]
+      #   discipline_emphasis: "具体技术或算法名称（如 GPU、MPI、深度学习等）"
+      #   ```
+      #
+      # prose 的 task_plan 生成 session prompt 中必须包含此格式要求
+      # validate_proposal.py --check-task-plan 解析逻辑：
+      #   1. 按 chapter_delimiter 分割章节
+      #   2. 在每章中查找 ```yaml ... ``` 代码块
+      #   3. 解析 YAML 内容，检查 per_chapter_required_fields 是否完整
+      #   4. 解析失败（无 yaml 块或 yaml 语法错误）→ E_TASK_PLAN_FIELD_MISSING

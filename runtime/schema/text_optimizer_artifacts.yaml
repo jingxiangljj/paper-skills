@@ -1,0 +1,111 @@
+# text-optimizer 产物 schema
+# 用于契约测试：强制 text-optimizer 必须调用 cloud_sdk.py，不能自己虚构结果
+# 核心约束：所有产物必须包含 session_id（SDK 返回的 trace id）
+
+# AIGC 检测报告
+aigc_report:
+  description: "整篇 AIGC 率检测报告（detect_aigc 产物）"
+  file_pattern: "review/aigc_report*.md"
+  required_fields:
+    - name: session_id
+      type: string
+      pattern: "^[a-f0-9]{32}$"
+      description: "SDK 返回的 trace id，32 位 hex"
+    - name: report_id
+      type: string
+      description: "云端报告编号"
+    - name: html_url
+      type: string
+      pattern: "^https?://"
+      description: "HTML 报告链接"
+    - name: pdf_url
+      type: string
+      pattern: "^https?://"
+      description: "PDF 报告链接"
+    - name: request_id
+      type: string
+      description: "客户端请求 id（幂等键）"
+    - name: timestamp
+      type: string
+      pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}"
+      description: "检测时间（ISO 8601 格式）"
+
+# 整篇降 AIGC 候选
+deaigc_file_candidate:
+  description: "整篇降 AIGC 候选文件索引（reduce_file_aigc 产物）"
+  file_pattern: "artifacts/deaigc_candidates/index.md"
+  required_fields:
+    - name: session_id
+      type: string
+      pattern: "^[a-f0-9]{32}$"
+    - name: object_url
+      type: string
+      pattern: "^https?://"
+      description: "降 AIGC 后的文件下载链接"
+    - name: candidate_path
+      type: string
+      description: "本地候选文件路径"
+    - name: request_id
+      type: string
+    - name: timestamp
+      type: string
+      pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}"
+
+# 段落降 AIGC 候选
+deaigc_paragraph_candidate:
+  description: "段落降 AIGC 候选（deaigc 产物）"
+  file_pattern: "artifacts/deaigc_candidates/paragraph_r*.md"
+  required_fields:
+    - name: session_id
+      type: string
+      pattern: "^[a-f0-9]{32}$"
+    - name: original_content
+      type: string
+      min_length: 1
+      description: "原文段落"
+    - name: candidate_content
+      type: string
+      min_length: 1
+      description: "SDK 返回的候选段落"
+    - name: request_id
+      type: string
+    - name: timestamp
+      type: string
+      pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}"
+
+# 段落降重候选
+dedup_candidate:
+  description: "段落降重候选（reduce_repetition 产物）"
+  file_pattern: "artifacts/dedup_candidates/candidate_r*.md"
+  required_fields:
+    - name: session_id
+      type: string
+      pattern: "^[a-f0-9]{32}$"
+    - name: paper_part
+      type: string
+      min_length: 1
+      description: "待降重段落"
+    - name: similar_text
+      type: string
+      min_length: 1
+      description: "相似文本"
+    - name: candidate_content
+      type: string
+      min_length: 1
+      description: "SDK 返回的降重候选"
+    - name: request_id
+      type: string
+    - name: timestamp
+      type: string
+      pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}"
+
+# 通用约束
+constraints:
+  - rule: "所有产物必须包含 session_id"
+    reason: "session_id 是 SDK 调用的唯一证据，缺失说明 Skill 没调 SDK 自己虚构了结果"
+  - rule: "session_id 必须是 32 位 hex 字符串"
+    reason: "cloud_sdk.py 返回的 session_id 格式固定（kratos trace id）"
+  - rule: "request_id 必须存在"
+    reason: "幂等键，用于排查重复扣分问题"
+  - rule: "timestamp 必须是 ISO 8601 格式"
+    reason: "便于按时间排序和过期清理"

@@ -1,0 +1,362 @@
+﻿# build_kb - 用户级知识库构建工作流
+
+input input_path: "请提供文献文件夹路径或附件"
+input project_id: "请输入项目ID（可选；用于读取项目级参考 URL）"
+input project_name: "请输入项目名称（可选）"
+
+## 运行环境约束（最高优先级）
+
+RUNTIME_ENVIRONMENT_GATE_PROSE
+
+本工作流只能在 OpenClaw **主 session**（非 subagent）中执行。如果判断当前运行在 subagent 内（被 sessions_spawn 发起、无法再 spawn 下级子会话），必须立即停止并报告：
+> ❌ RUNTIME_DEPTH_ERROR：本工作流需要主 session 环境，禁止在 subagent 中执行。请在主 session 重新发起请求。
+禁止降级处理，禁止继续后续步骤。
+
+## 阶段 0：加载或初始化用户级知识库上下文
+
+session "读取用户级知识库进度，如果不存在则初始化目录结构"
+  role: spark-science-knowledge-builder
+  prompt: |
+    执行以下步骤：
+
+
+    0. [安全前置] 并发锁检查：
+       - 检查用户级知识库目录下是否存在 .ingest.lock 文件
+         exec("python -c \"import pathlib; p=pathlib.Path('~/.research-assistant/user/wiki/.ingest.lock').expanduser(); print(p.exists())\" ")
+       - 若文件存在：读取内容，立即停止，告知用户
+         「用户级知识库正在被另一个整理任务占用，请等待完成后再试」
+       - 若不存在：创建锁文件
+         exec("python -c \"import pathlib,datetime; p=pathlib.Path('~/.research-assistant/user/wiki/.ingest.lock').expanduser(); p.parent.mkdir(parents=True, exist_ok=True); p.write_text(str({'locked_at':datetime.datetime.now().isoformat(),'agent':'spark-science-knowledge-builder'}))\" ")
+
+    1. 调用 progress.py 读取项目进度；如果 project_id 为空，只读取用户级知识库目录和现有索引：
+       exec("python scripts/progress.py read --project={{ project_id }}")
+
+    2. 解析返回的 JSON：
+       - 如果 exists = false，说明是新项目，需要初始化
+       - 如果 exists = true，说明是续跑，加载现有上下文
+
+    3. 初始化用户级目录结构：
+       - 创建 ~/.research-assistant/user/raw/uploaded_documents/
+       - 创建 ~/.research-assistant/user/wiki/
+       - 创建 ~/.research-assistant/user/wiki/index.md（空索引文件，写入表头）
+       - 创建 ~/.research-assistant/user/wiki/source_index.md（路径索引文件，写入表头）
+       - 调用 progress.py 初始化进度文件：
+         exec("python scripts/progress.py write --project={{ project_id }} --project-name='{{ project_name }}' --stage=build_kb --status=in_progress")
+
+    4. 如果是续跑，报告当前进度：
+       - 已摄入文件数（读取用户级 wiki/source_index.md 行数）
+       - 已生成 Wiki 页面数
+       - 上次中断位置
+
+let project_context = session "..."
+
+session "记录 prose workflow 启动状态"
+  role: spark-science-knowledge-builder
+  context: project_context
+  prompt: |
+    在拿到经过用户确认的 project_id 后，记录本次 prose workflow 已启动。
+
+    执行：
+      - 如果 `project_id` 仍为空：当前为用户级摄入（无项目目录），跳过 mark-prose-started，
+        但所有不依赖项目目录的后续步骤仍照常进行。
+      - 如果 `project_id` 已确认：
+        exec("python scripts/progress.py mark-prose-started --project={{ project_id }} --prose-file=workflows/build_kb.prose")
+
+    读取 stdout：
+      - `PROSE_STARTED_OK` → 已在项目 `.progress.json` 写入 `workflow_run` 状态记录，继续阶段 1
+      - 其他结果或命令失败 → 停止并报告，禁止继续手动执行后续流程
+
+let prose_start_status = session "..."
+
+## 阶段 1：扫描资料
+
+session "扫描输入的文件，识别文件类型，与已摄入记录去重"
+  role: spark-science-knowledge-builder
+  context: prose_start_status
+  prompt: |
+    扫描用户提供的文件、文件夹，或项目级 sources 中登记的网页 URL：
+
+    1. 列举所有文件：
+       exec("ls {{ input_path }}")
+
+    2. 识别文件类型：
+       - PDF 文件：学术论文、技术文档
+       - DOCX 文件：Word 文档
+       - TXT/MD 文件：纯文本、Markdown
+
+    3. 用户上传文档实体文件归档到用户级 raw 目录；项目级目录只登记引用链接，不保存实体文件。
+       - 记录用户级实体文件路径或原始绝对路径列表，供后续摄入步骤使用
+       - source_path 字段将直接写入用户级实体文件路径、原始绝对路径或网页 URL
+
+    4. 如果 project_id 对应项目存在，先读取 `~/.research-assistant/projects/{{ project_id }}/sources/web_urls.md` 和 `sources/reference_registry.yaml`，把其中网页 URL 作为待整理来源。
+
+    5. 读取已摄入记录（用于续跑去重）：
+       - 读取用户级 wiki/source_index.md（如存在），提取第 3 列（原始路径或 URL）列表
+       - 从步骤 3 的文件列表中剔除已摄入的文件
+       - 输出两份列表：
+         * 待摄入文件列表（新文件，未出现在 source_index 中）
+         * 跳过文件列表（已摄入，直接跳过）
+       - 告知用户：待摄入 N 个，跳过 M 个（已摄入）
+
+    6. 更新进度：
+       exec("python scripts/progress.py write --project={{ project_id }} --substage=scan --context='{\"file_count\": N}'")
+
+let scanned_files = session "..."
+
+## 阶段 2：摄入文档生成 Wiki 页面（三层结构）
+
+loop until **all pending files processed** (max: 100):
+  session "逐个摄入文档，生成三层 Wiki 页面"
+    role: spark-science-knowledge-builder
+    context: scanned_files
+    prompt: |
+      对当前待摄入文件执行 v6 摄入流程（已摄入文件直接跳过）：
+
+      1. 声明提取意图：
+         "我需要提取 {{ current_file }} 的文本内容，理解其结构（摘要、方法、结论、参考文献）"
+         OpenClaw 会自适应选择解析方式（pymupdf/python-docx/原生）
+
+      2. 读取提取后的文本内容
+
+      3. 判断文档类型：
+         - 学术论文：提取作者、年份、标题、摘要、方法、结论、参考文献
+         - 技术文档：提取概述、架构、实现细节
+         - 综述文章：提取背景、分类、对比、展望
+
+      4. 生成用户级 wiki/paper_{{ paper_id }}.md（论文层）：
+         - Frontmatter 必须包含 source_path，写入用户级实体文件路径、原始文件绝对路径或网页 URL
+         - quality 字段按以下标准填写：
+           * A：核心文献，与研究主题直接相关
+           * B：支撑性文献，间接相关
+           * C：背景参考，关联较弱
+           * F：文本提取失败或内容不可用
+         - 内容包含：基本信息、研究问题、主要方法、关键发现、局限性
+
+      5. 提炼概念页 wiki/concept_{{ name }}.md（概念层）：
+         【v6 规则：摄入后必须提炼概念页，不能只有论文页】
+         识别核心概念（满足任一条件即提炼）：
+           * 文中有明确定义（"X 是指..."、"X 定义为..."）
+           * 是研究的核心自变量或因变量
+           * 被多处引用或多篇文献共同使用
+           * 是领域内公认的专有名词
+         每篇文献通常提炼 2~5 个概念，避免过细。
+         若概念页已存在：只在"来源文献"字段追加，定义冲突时标注
+         "[paper_{{ paper_id }} 补充视角：...]"，不覆盖原有定义。
+         概念页模板：
+           # {概念名称}
+           {一句话定义，≤50 字，不含过渡语}
+           ## 定义
+           ## 与相关概念的关系
+           - 区别于 [[concept_yyy]]：{差异点}
+           ## 在领域中的作用
+           ## 来源文献
+
+      6. 提炼方法页 wiki/method_{{ slug }}.md（方法层）：
+         【v6 规则：研究类论文必须提炼方法页；格式/规范类文档（contribution_type 含"规范"）跳过】
+         从论文正文"研究方法"/"技术路线"/"主要方法"章节，或 frontmatter methods 字段，识别核心方法（1~4 个）：
+           * 有明确定义或独特名称（如"提示调优"、"生态规划方法"）
+           * 研究设计层面方法（如"文献综述法"、"案例分析法"）
+           * 跳过过于泛化的描述（如"阅读文献"、"撰写报告"）
+         方法命名规范：2~12 字，不含括号及其内容。
+         method_type 从以下选一：
+           architecture / training / inference / evaluation / data /
+           benchmark / system / optimization / prompting / protocol / other
+         slug 规则：中文去除特殊符号后连字符连接，英文全小写。
+         方法页模板（写入 wiki/method_{{ slug }}.md）：
+           ---
+           type: method
+           method_id: method_{{ slug }}
+           name: "{{ 方法名 }}"
+           method_type: {{ type }}
+           tags: []
+           source_papers: ["{{ paper_id }}"]
+           parent_methods: []
+           child_methods: []
+           date_updated: {{ YYYY-MM-DD }}
+           ---
+           # {{ 方法名 }}
+           {{ 一句话定义，≤40 字，直接陈述方法本质，不含"属于XX类"等废话 }}
+
+           ## 说明
+           {{ 2~4 句话，说明以下内容（从论文正文提炼，不可留空）：}}
+           - **核心步骤**：该方法如何执行（关键流程/操作）
+           - **适用场景**：适合什么类型的研究问题或数据
+           - **本文用法**：本论文具体如何使用该方法（一句话）
+
+           ## 关联论文
+           - [[{{ paper_id }}]]
+
+           ## 上下层方法
+           {{ 如果能从论文中判断该方法是某更宏观方法的子集，写 parent_methods；
+              如果该方法有明显子变体，写 child_methods；否则留空即可。}}
+
+         【说明质量硬规则】
+           * `## 说明` 章节禁止出现"待补充"或只有一句"XXX 是一种 YY 类方法"
+           * 内容必须来自当前论文正文，不能凭空捏造
+           * 如果论文正文对该方法的描述确实不足 2 句话，写 1 句也可以，但不能为空
+           * 若 quality=F（文本提取失败），可豁免，写"原文提取失败，内容待补充"
+
+         若同名方法页已存在：仅追加 source_papers，不覆盖现有说明内容。
+         写完后同步更新当前 paper frontmatter 的 methods 字段为 method_id 列表。
+
+      7. 判断是否创建话题页 wiki/topic_{{ name }}.md（话题层）：
+         【v6 规则：文献总数 < 15 篇不创建话题页】
+         - 统计当前 wiki/ 目录下 paper_*.md 文件总数（含本次新增）
+         - 如果总数 < 15：跳过话题页，不创建
+         - 如果总数 ≥ 15：为本文涉及的主要 topic 创建或更新 wiki/topic_{{ name }}.md
+           （话题页是"分类目录"，列论文清单，不是概念定义；
+            内容参考 SKILL.md 话题页模板）
+
+      8. 更新 wiki/index.md：
+         - 追加论文条目：`- [paper_{{ paper_id }}.md] - 作者 年份: 简短描述`
+         - 追加概念条目（新增概念页时）：`- [concept_{{ name }}.md] - 一句话定义`
+         - 如果创建了方法页，追加方法条目：`- [method_{{ slug }}.md] - 方法名称`
+         - 如果创建了话题页，追加话题条目：`- [topic_{{ name }}.md] - 话题名称`
+
+      9. 更新用户级 wiki/source_index.md（路径和 URL 索引）：
+         【v6 规则：每摄入一篇追加一行，路径用反引号包裹】
+         如果文件不存在，先写入表头：
+           | paper_id | 标题 | 原始路径 | 摄入时间 |
+           |---|---|---|---|
+         追加一行：
+           | paper_{{ paper_id }} | {{ title }} | `{{ source_path }}` | {{ YYYY-MM-DD }} |
+
+      10. 登记产物：
+         exec("python scripts/progress.py log_artifact --project={{ project_id }} --type=wiki_page --path=~/.research-assistant/user/wiki/paper_{{ paper_id }}.md --label='{{ paper_title }}' --stage=build_kb")
+
+      11. 如果解析失败或质量低（quality=F）：
+          - 在论文页 Frontmatter 中设置 quality: "F"，并写入失败原因
+          - 跳过步骤 5（概念提炼），因为无可靠文本
+          - 记录到失败列表，供报告阶段汇总
+          - 继续处理下一个文件
+
+## 阶段 2.5：为新增 idea 生成 experiment 骨架
+
+session "检测新 idea，自动生成 experiment_*.md 骨架"
+  role: spark-science-knowledge-builder
+  prompt: |
+    检查本次摄入是否新增了 idea_*.md 文件（通常是摄入过程中 LLM 识别到的研究空白）：
+
+    1. 扫描 wiki/ 下所有 idea_*.md，找出 frontmatter 中 linked_experiments 为空或不存在的 idea。
+
+    2. 对每个未关联 experiment 的 idea，调用 backfill_experiments.py 生成骨架：
+       exec("python scripts/../../../tools/backfill_experiments.py --wiki ~/.research-assistant/user/wiki --idea {{ idea_id }}")
+
+    3. 如果 backfill_experiments.py 不可用，手动按以下模板创建 wiki/experiment_{{ id }}.md：
+       ---
+       type: experiment
+       experiment_id: experiment_{{ id }}
+       title: "{{ idea_title }} - 实验验证"
+       slug: {{ id }}
+       status: planned
+       linked_idea: {{ idea_id }}
+       hypothesis: "{{ idea 核心假设，≤120字 }}"
+       study_type: {{ literature|case_study|survey|simulation|field|mixed }}
+       tags: {{ idea.tags }}
+       setup_method: "{{ 主要研究方法 }}"
+       setup_data: ""
+       setup_tool: ""
+       setup_location: ""
+       metrics: []
+       baseline: ""
+       outcome: ""
+       key_result: ""
+       date_planned: {{ YYYY-MM-DD }}
+       date_completed: ""
+       estimated_days: 30
+       ---
+       ## 实验目标
+       验证 [[{{ idea_id }}]] 的核心假设。
+       ## 研究设计
+       - **研究类型**：{{ study_type_cn }}
+       - **主要方法**：{{ setup_method }}
+       ## 评估指标
+       > 待补充。
+       ## 关键结果
+       > 实验完成后填写。
+
+    4. 同步更新 idea_*.md 的 frontmatter：
+       linked_experiments: ["experiment_{{ id }}"]
+
+    study_type 选择规则：
+      - 题目/tags 含"文献/综述/比较" → literature
+      - 含"案例/实地/城市" → case_study
+      - 含"问卷/访谈/调查" → survey
+      - 含"模拟/仿真/强化学习/模型" → simulation
+      - 其他社科类默认 → literature
+
+    注意：本阶段只生成骨架（status=planned），不填写具体数据和结果。
+
+## 阶段 3：Wiki Lint 质量检查
+
+session "检查 Wiki 质量，发现矛盾和孤立页面"
+  role: spark-science-knowledge-builder
+  prompt: |
+    执行 Wiki 质量检查：
+
+    1. 发现矛盾观点：
+       - 读取所有话题页（topic_*.md）
+       - 检查同一话题下不同论文是否有矛盾的结论
+       - 如果发现矛盾，生成 wiki/conflict_{{ id }}.md
+       - 格式：列出矛盾的两个页面，摘录冲突内容
+
+    2. 发现孤立页面（概念页专项检查）：
+       - 检查 concept_*.md 是否有"与相关概念的关系"章节
+       - 检查是否有任何 [[concept_xxx]] 引用指向它
+       - 如有孤立概念页，标记"待关联"
+
+    3. 发现过时内容：
+       - 检查是否有更新的研究推翻了旧结论
+       - 标记为"可能过时"
+
+    4. 检查 source_index 完整性：
+       - 对比 paper_*.md 数量与 source_index.md 行数（减去表头 2 行）
+       - 如有不一致，列出缺失条目
+
+## 阶段 4：生成 HTML 可视化索引
+
+session "调用 generate_wiki_html.py 生成 HTML 索引"
+  role: spark-science-knowledge-builder
+  prompt: |
+    执行 HTML 生成：
+    exec("python scripts/generate_wiki_html.py --project={{ project_id }}")
+
+    如果成功，记录生成的 wiki/index.html 和 canvas 路径。
+    如果失败，记录错误，不阻塞后续流程。
+
+## 阶段 5：生成摄入报告
+
+session "生成知识库摄入报告"
+  role: spark-science-knowledge-builder
+  prompt: |
+    生成摄入报告 ingest_report.md：
+
+    ## 摄入统计
+    - 成功文件：{{ success_count }} 个
+    - 跳过文件：{{ skip_count }} 个（已摄入，本次续跑跳过）
+    - 失败文件：{{ fail_count }} 个（列出文件名和失败原因）
+    - 低质量解析（quality=C/F）：{{ low_quality_count }} 个
+
+    ## 生成页面
+    - 论文页（paper_*）：{{ paper_count }} 个
+    - 概念页（concept_*）：{{ concept_count }} 个（列出概念名）
+    - 话题页（topic_*）：{{ topic_count }} 个（列出话题名，若总数 < 15 则注明"未达阈值"）
+
+    ## 交叉引用
+    - 概念间关系条目：{{ concept_link_count }} 条
+    - 论文→概念引用：{{ paper_concept_count }} 条
+
+    ## 需要人工处理
+    - 列出所有失败文件（quality=F）和建议（手动转换、查阅原文补充等）
+    - 列出孤立概念页（标记"待关联"的）
+
+    写入 ~/.research-assistant/user/wiki/ingest_report.md
+
+    更新进度：
+    exec("python scripts/progress.py write --project={{ project_id }} --stage=build_kb --status=done")
+
+## 输出
+- 用户级 Wiki 构建完成（三层：论文页 + 概念页 + 话题页）
+- ~/.research-assistant/user/wiki/source_index.md：路径和 URL 索引，支持续跑去重
+- ~/.research-assistant/user/wiki/index.html：可视化 HTML 索引（由 generate_wiki_html.py 生成）
+- ~/.research-assistant/user/wiki/ingest_report.md：摄入报告

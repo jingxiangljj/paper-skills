@@ -1,0 +1,43 @@
+﻿{
+  "$schema": "https://skills.sh/schemas/skills.sh.schema.json",
+  "notGrouped": "bottom",
+  "groupings": [
+    {
+      "title": "Entry Router",
+      "description": "Unified entry point for routing research tasks to the right workflow.",
+      "skills": [
+        "spark-science-research-assistant"
+      ]
+    },
+    {
+      "title": "Knowledge Base and Extraction",
+      "description": "Ingest literature, build Wiki knowledge bases, and extract structured knowledge.",
+      "skills": [
+        "spark-science-knowledge-builder",
+        "spark-science-extractor"
+      ]
+    },
+    {
+      "title": "Research Writing",
+      "description": "Support topic exploration, research planning, papers, reviews, and reports.",
+      "skills": [
+        "spark-science-researcher"
+      ]
+    },
+    {
+      "title": "Data and Engineering",
+      "description": "Run data analysis, generate experiment code, and record experiment results.",
+      "skills": [
+        "spark-science-coder"
+      ]
+    },
+    {
+      "title": "Review and Text Optimization",
+      "description": "Review manuscripts, detect AIGC risk, reduce AIGC rate, and reduce text duplication.",
+      "skills": [
+        "spark-science-reviewer",
+        "spark-science-text-optimizer"
+      ]
+    }
+  ]
+}

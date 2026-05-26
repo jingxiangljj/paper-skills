@@ -1,0 +1,177 @@
+# Outline Schema
+# Version: 1.0.0
+# Used by: tools/outline_ops.py
+# Validates: projects/{project_id}/drafts/outline.json
+
+outline:
+  description: "论文大纲结构，对应 outline.json"
+  fields:
+    - name: title
+      type: string
+      required: true
+      description: "论文标题"
+
+    - name: paper_type
+      type: string
+      enum: [论文, 综述, 开题报告, 专利, 技术报告]
+      required: true
+      description: "文档类型"
+
+    - name: target_word_count
+      type: integer
+      required: false
+      description: "目标字数"
+
+    - name: citation_style
+      type: string
+      enum: [gb_t_7714, apa, ieee]
+      default: gb_t_7714
+      description: "参考文献输出格式，默认 GB/T 7714"
+
+    - name: language
+      type: string
+      enum: [zh, en]
+      default: zh
+      required: false
+      description: "正文主语言；缺省 zh。outline freeze 阶段只校验不自动回写。"
+
+    - name: abstract
+      type: object
+      required: false
+      description: "摘要生成配置；缺省由 outline validate --fix 补齐，freeze 阶段不补写。"
+      sub_fields:
+        - name: enabled
+          type: boolean
+          default: false
+        - name: variants
+          type: list
+          default: [zh, en]
+        - name: word_limit
+          type: object
+          default: {zh: 300, en: 200}
+
+    - name: keywords
+      type: object
+      required: false
+      description: "关键词生成配置；缺省由 outline validate --fix 补齐，freeze 阶段不补写。"
+      sub_fields:
+        - name: enabled
+          type: boolean
+          default: false
+        - name: variants
+          type: list
+          default: [zh, en]
+        - name: count_limit
+          type: integer
+          default: 5
+
+    - name: chapters
+      type: list
+      required: true
+      min_items: 1
+      item_schema: chapter
+      description: "章节列表"
+
+chapter:
+  description: "单章结构"
+  fields:
+    - name: chapter_id
+      type: string
+      pattern: "^[0-9]+$"
+      required: true
+      description: "章节编号，字符串格式（例如 '1', '2'）"
+
+    - name: chapter_title
+      type: string
+      required: true
+      min_length: 2
+      description: "章节标题"
+
+    - name: chapter_description
+      type: string
+      required: true
+      description: "该章节的整体写作任务描述"
+
+    - name: research_mode
+      type: string
+      enum: [tool_assisted, user_data_only, no_search_summary]
+      required: true
+      description: "章节研究模式"
+
+    - name: phase
+      type: integer
+      enum: [1, 2]
+      required: true
+      description: "写作批次：1=可并行，2=依赖 phase 1 完成"
+      auto_infer: true
+      infer_rule: "research_mode=no_search_summary → phase=2；其他 → phase=1"
+
+    - name: multimodal_hints
+      type: object
+      required: false
+      description: "本章需要的多模态元素提示"
+      sub_fields:
+        - name: needs_figure
+          type: boolean
+          default: false
+        - name: figure_type_hint
+          type: string
+          enum: [AntV, PlantUML, Infographic, none]
+          default: none
+          description: "建议使用的 draw_chart 类型（AntV=统计图 / PlantUML=流程图 / Infographic=信息图 / none=不需要图；LLM 最终决策时可覆盖。废弃枚举 'agg_drawing' 已移除——其能力已被 draw_chart 三类型完全覆盖）"
+        - name: needs_table
+          type: boolean
+          default: false
+
+    - name: status
+      type: string
+      enum: [pending, in_progress, completed]
+      default: pending
+      description: "章节写作状态"
+
+    - name: subtasks
+      type: list
+      required: false
+      description: "小节任务列表，可为空"
+      item_schema: subtask
+
+subtask:
+  description: "小节结构"
+  fields:
+    - name: section_id
+      type: string
+      pattern: "^[0-9]+\\.[0-9]+$"
+      required: true
+      description: "小节编号（例如 '1.1', '2.2'）"
+
+    - name: section_title
+      type: string
+      required: true
+      description: "小节标题"
+
+    - name: description
+      type: string
+      required: true
+      description: "小节写作任务描述"
+
+    - name: additional_materials
+      type: string
+      required: false
+      description: "小节补充材料说明（图表要求等）"
+
+# 交叉约束（跨字段校验）
+cross_constraints:
+  - rule: "research_mode=user_data_only 的章节 subtasks 里不应出现'搜索文献'、'引用'等词汇"
+    severity: warning
+  - rule: "research_mode=no_search_summary 的章节通常是最后一章，chapter_id 应该是最大值"
+    severity: warning
+  - rule: "所有 chapter_id 必须唯一且连续"
+    severity: error
+  - rule: "subtasks 内 section_id 的章号前缀必须与 chapter_id 一致"
+    severity: error
+  - rule: "chapter_description 包含'方法'/'模型'/'设计'/'架构'/'网络'/'算法'/'实验'/'结果'/'数据集'/'评估'关键词的章节，若 multimodal_hints.needs_figure=false 或 multimodal_hints 字段缺失，则发警告"
+    severity: warning
+    guidance: "方法章、模型设计章、实验章、数据集章通常需要图表，请确认 multimodal_hints.needs_figure=true 并设置合理的 figure_type_hint（AntV/PlantUML/Infographic）"
+  - rule: "multimodal_hints.figure_type_hint 不为 none 时，needs_figure 必须为 true"
+    severity: error
+    guidance: "figure_type_hint 指定了图表类型但 needs_figure=false，逻辑矛盾，请修正"

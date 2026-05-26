@@ -1,0 +1,7 @@
+#!/bin/bash
+# 用 -E（扩展正则）以兼容 macOS BSD grep
+if git diff --cached | grep -qE 'pa_[A-Za-z0-9_-]{20,}'; then
+  echo "❌ 检测到疑似 API Key（pa_xxx 模式），提交已阻止。"
+  echo "   请改用环境变量 RESEARCH_CLOUD_API_KEY，不要将 key 写入文件。"
+  exit 1
+fi

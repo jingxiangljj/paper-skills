@@ -1,0 +1,51 @@
+# Citation Style Templates
+# Version: 1.0.0
+# Used by: scripts/format_references.py
+# Maps source_type (from entities.yaml) to formatted reference string
+
+gb_t_7714:
+  description: "中国国家标准 GB/T 7714-2015"
+  templates:
+    journal: "[{id}] {authors}. {title}[J]. {venue}, {year}."
+    book: "[{id}] {authors}. {title}[M]. {venue}: {publisher}, {year}."
+    web: "[{id}] {authors}. {title}[EB/OL]. ({year})[{access_date}]. {url}."
+    report: "[{id}] {authors}. {title}[R]. {venue}, {year}."
+    thesis: "[{id}] {authors}. {title}[D]. {venue}, {year}."
+  field_separator: "、"
+  max_authors: 3
+  author_suffix: ", 等"
+  author_suffix_en: ", et al."
+
+apa:
+  description: "APA 7th Edition"
+  templates:
+    journal: "{authors} ({year}). {title}. {venue}, {volume}({issue}), {pages}. {doi_or_url}"
+    book: "{authors} ({year}). {title}. {publisher}."
+    web: "{authors} ({year}). {title}. Retrieved from {url}"
+    report: "{authors} ({year}). {title} (Report). {venue}."
+    thesis: "{authors} ({year}). {title} (Doctoral dissertation). {venue}."
+  field_separator: ", "
+  max_authors: 20
+  author_suffix: ", ..."
+
+ieee:
+  description: "IEEE"
+  templates:
+    journal: '[{id}] {authors}, "{title}," {venue}, vol. {volume}, no. {issue}, pp. {pages}, {year}.'
+    book: "[{id}] {authors}, {title}. {publisher}, {year}."
+    web: '[{id}] {authors}, "{title}," {year}. [Online]. Available: {url}'
+    report: '[{id}] {authors}, "{title}," {venue}, {year}.'
+    thesis: '[{id}] {authors}, "{title}," {venue}, {year}.'
+  field_separator: ", "
+  max_authors: 6
+  author_suffix: ", et al."
+
+# source_type (entities.yaml) → template key mapping
+source_type_mapping:
+  论文: journal
+  书籍: book
+  网页: web
+  报告: report
+  官方文件: report
+  学位论文: thesis
+  其他: journal  # fallback, outputs WARNING
