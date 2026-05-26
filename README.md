@@ -1,4 +1,4 @@
-# OpenClaw 科研助手 Skills
+# 星火科研助手 OpenClaw Skills
 
 基于 OpenClaw Skills 规范的学术论文写作助手。
 

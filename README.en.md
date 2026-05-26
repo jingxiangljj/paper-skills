@@ -1,4 +1,4 @@
-# OpenClaw Science Research Assistant Skills
+# OpenClaw Skills — Spark Science Research Assistant
 
 An academic paper writing assistant built on the OpenClaw Skills specification.
 
